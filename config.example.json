@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "retry": {
+    "times": 3,
+    "intervalMs": 3000,
+    "timeoutMs": 30000
+  },
+  "browser": "Auto",
+  "logLevel": "warning",
+  "selectors": {}
+}
