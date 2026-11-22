@@ -7,6 +7,14 @@ namespace Miaosoft.AutoUI.Tests;
 public sealed class InfrastructureTests
 {
     [TestMethod]
+    public void PointSelectorRejectsCoordinatesOutsideTheWindow()
+    {
+        Assert.AreEqual(0f, AutoUISelector.Point(0, 0).Region.X);
+        Assert.ThrowsExactly<ArgumentException>(() => AutoUISelector.Point(1, .5f).Validate());
+        Assert.ThrowsExactly<ArgumentException>(() => AutoUISelector.Point(.5f, 1).Validate());
+    }
+
+    [TestMethod]
     public void ArgumentsUsePrecedenceWithoutBusinessConfiguration()
     {
         var path = Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".json");

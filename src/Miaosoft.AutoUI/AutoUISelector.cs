@@ -69,6 +69,9 @@ public sealed record AutoUISelector
              !float.IsFinite(Region.Height) || Region.X < 0 || Region.Y < 0 ||
              Region.Width < 0 || Region.Height < 0 || Region.Right > 1 || Region.Bottom > 1))
             throw new ArgumentException("Visual regions must be finite window-relative ratios in [0,1].");
+        if (Provider == ProviderKind.Point && string.IsNullOrEmpty(Method) &&
+            (Region.X >= 1 || Region.Y >= 1))
+            throw new ArgumentException("Point coordinates must be less than 1.");
         if (Provider == ProviderKind.Window && ProcessId is null && string.IsNullOrEmpty(Process) &&
             string.IsNullOrEmpty(ClassName) && string.IsNullOrEmpty(Name))
             throw new ArgumentException("A window identity is required.");

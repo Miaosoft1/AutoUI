@@ -26,22 +26,28 @@ Console.WriteLine($"Browser: {await result.GetText()}");
 
 using var notepad = Process.Start(new ProcessStartInfo("notepad.exe") { UseShellExecute = true })
     ?? throw new InvalidOperationException("Notepad could not be started.");
-var window = await runtime.Attach(
-        "sample-notepad",
-        AutoUISelector.Window(processId: notepad.Id))
-    .Retry(10).Interval(250)
-    ?? throw new InvalidOperationException("The Notepad window was not found.");
-if (!await window.ShowIfNotShowing())
-    throw new InvalidOperationException("The Notepad window could not be foregrounded.");
-var editor = await window.Attach(
-        "sample-editor",
-        AutoUISelector.ByAutomationId("ContentRichEditBox"),
-        AutoUISelector.ByControlType("Edit"))
-    .Retry(5).Interval(250)
-    ?? throw new InvalidOperationException("The Notepad editor was not found.");
-await editor.Input("Miaosoft.AutoUI sample");
-if (await editor.GetText() != "Miaosoft.AutoUI sample")
-    throw new InvalidOperationException("The Notepad postcondition was not satisfied.");
-await editor.Input("");
-if (!notepad.HasExited)
-    notepad.CloseMainWindow();
+try
+{
+    var window = await runtime.Attach(
+            "sample-notepad",
+            AutoUISelector.Window(process: "notepad", processId: notepad.Id))
+        .Retry(10).Interval(250)
+        ?? throw new InvalidOperationException("The Notepad window was not found.");
+    if (!await window.ShowIfNotShowing())
+        throw new InvalidOperationException("The Notepad window could not be foregrounded.");
+    var editor = await window.Attach(
+            "sample-editor",
+            AutoUISelector.ByAutomationId("ContentRichEditBox"),
+            AutoUISelector.ByControlType("Edit"))
+        .Retry(5).Interval(250)
+        ?? throw new InvalidOperationException("The Notepad editor was not found.");
+    await editor.Input("Miaosoft.AutoUI sample");
+    if (await editor.GetText() != "Miaosoft.AutoUI sample")
+        throw new InvalidOperationException("The Notepad postcondition was not satisfied.");
+    await editor.Input("");
+}
+finally
+{
+    if (!notepad.HasExited && !notepad.CloseMainWindow())
+        notepad.Kill(entireProcessTree: true);
+}
