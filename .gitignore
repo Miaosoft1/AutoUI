@@ -3,3 +3,5 @@
 **/TestResults/
 artifacts/
 runtime-temp/
+private/
+config.json

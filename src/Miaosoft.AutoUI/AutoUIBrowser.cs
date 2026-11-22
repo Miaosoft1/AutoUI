@@ -1,0 +1,72 @@
+using Microsoft.Playwright;
+using Miaosoft.AutoUI.Providers;
+
+namespace Miaosoft.AutoUI;
+
+public enum BrowserKind { Auto, Edge, Chrome }
+
+public sealed class AutoUIBrowser : AutoUIControl, IAsyncDisposable
+{
+    internal string ConnectionId { get; }
+    internal AutoUIBrowser(AutoUIRuntime runtime, string id) : base(runtime, AutoUISelector.Web("session", id), null, "browser") => ConnectionId = id;
+    public static AutoUIOperation<AutoUIBrowser?> Launch(BrowserKind kind = BrowserKind.Auto, AutoUIRuntime? runtime = null, bool headless = false)
+    {
+        runtime ??= AutoUIRuntime.Default;
+        return new(runtime, "Launch", "browser", context => AutoUIBrowserProvider.Launch(kind, headless, context), null);
+    }
+    public static AutoUIOperation<AutoUIBrowser?> Connect(string endpoint, AutoUIRuntime? runtime = null)
+    {
+        if (!Uri.TryCreate(endpoint, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https" or "ws" or "wss"))
+            throw new ArgumentException("A CDP HTTP(S) or WebSocket endpoint is required.", nameof(endpoint));
+        runtime ??= AutoUIRuntime.Default;
+        return new(runtime, "Connect", "browser", context => AutoUIBrowserProvider.Connect(endpoint, context), null);
+    }
+    public AutoUIOperation<AutoUIBrowserControl?> Open(string url) => New<AutoUIBrowserControl?>("Open", async context =>
+    {
+        AutoUIBrowserProvider.ValidateUrl(url);
+        var connection = AutoUIBrowserProvider.Connection(Runtime, ConnectionId);
+        context.MarkActionDispatched();
+        return await AutoUIBrowserProvider.Guard(async () =>
+        {
+            var page = await connection.Context.NewPageAsync();
+            var control = connection.Register(Runtime, page);
+            // Register ownership before navigating; a navigation failure must never create a second tab.
+            await page.GotoAsync(url, new() { Timeout = (float)context.RemainingMs, WaitUntil = WaitUntilState.DOMContentLoaded });
+            context.ThrowIfCancellationRequested();
+            return control;
+        });
+    }, null);
+    public AutoUIOperation<IReadOnlyList<AutoUIBrowserControl>?> Tabs() => New<IReadOnlyList<AutoUIBrowserControl>?>("Tabs", context =>
+    {
+        context.ThrowIfCancellationRequested();
+        var connection = AutoUIBrowserProvider.Connection(Runtime, ConnectionId);
+        return Task.FromResult<IReadOnlyList<AutoUIBrowserControl>?>(connection.Browser.Contexts
+            .SelectMany(c => c.Pages).Where(p => !p.IsClosed).Select(p => connection.Register(Runtime, p)).ToArray());
+    }, null);
+    public async ValueTask DisposeAsync()
+    {
+        if (Runtime.Browsers.TryRemove(ConnectionId, out var connection)) await connection.DisposeAsync();
+    }
+}
+
+public sealed class AutoUIBrowserControl : AutoUIControl
+{
+    internal AutoUIBrowserControl(AutoUIRuntime runtime, string pageId) : base(runtime, AutoUISelector.Web("page", pageId), null, "browser-page") { }
+    public AutoUIOperation NavigateTo(string url)
+    {
+        AutoUIBrowserProvider.ValidateUrl(url);
+        return new(New("NavigateTo", async context =>
+        {
+            var node = await Runtime.Resolve(this, context);
+            var target = (AutoUIBrowserTarget)node.Handle;
+            context.MarkActionDispatched();
+            await AutoUIBrowserProvider.Guard(async () =>
+            {
+                await target.Page!.GotoAsync(url, new() { Timeout = (float)context.RemainingMs, WaitUntil = WaitUntilState.DOMContentLoaded });
+                return true;
+            });
+            return true;
+        }, false));
+    }
+    public AutoUIOperation ClickBySelector(string css) => Click(AutoUISelector.Css(css));
+}

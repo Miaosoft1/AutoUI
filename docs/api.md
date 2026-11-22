@@ -2,102 +2,88 @@
 
 ## 结构
 
-- `src\UiAutomation`：无应用业务依赖的公共库，包含操作契约、运行上下文与各 provider。
-- `src\UiAutomation.Catalog`：应用/页面/元素枚举、定位映射与状态委托。
-- `src\UiAutomation.Runner`：启动参数、纯净 UserFlow、探针与显式示例入口。
-- `examples\UiAutomation.Flows`：普通 C# 过程，不直接依赖 Playwright、UIA 或 Win32。
+- `src\Miaosoft.AutoUI`：selector、attach、operation、runtime、调度与 provider。
+- `src\Miaosoft.AutoUI.Runner`：显式探针参数与空副作用宿主。
+- `src\Miaosoft.AutoUI.Sample`：仅含顶层语句的浏览器/记事本示例。
+- `tests\Miaosoft.AutoUI.Tests`：契约与可控 UI 测试。
 
-库消费者创建 `await using var runtime = new AutomationRuntime { Catalog = new ApplicationCatalog() };`，通过 `using var scope = runtime.UseAsCurrent();` 将静态简写绑定到该上下文。也可以始终显式使用 `runtime.Bind(...)`，无需全局状态。
+## attach
 
-## 控件和 selector
+```csharp
+AutoUIAttachedTarget? window = await runtime.Attach(
+    "target-window",
+    AutoUISelector.Window(process: "target"),
+    AutoUISelector.Window(className: "TargetWindowClass"));
+
+AutoUIAttachedTarget? button = window is null ? null : await window.Attach(
+    "target-button",
+    AutoUISelector.ByAutomationId("Save"),
+    AutoUISelector.ByName("Save"));
+```
+
+- 名称用于诊断，只是调用方提供的局部标签，不是全局 ID。
+- 候选按声明顺序尝试；只有 Missing 才进入下一个候选。
+- Ambiguous、参数错误、失焦、不可用与不支持能力不会回退。
+- 成功缓存 provider、已命中 selector 和身份摘要。
+- 后续动作动态解析已命中 selector，更新窗口/页面身份；不持有长期裸 HWND、UIA element 或 DOM node。
+- `AccessProvider`、`AccessSelector`、`Identity` 是只读 attach 结果。
+
+## selector
 
 | 方法 | 含义 |
 | --- | --- |
-| `runtime.Bind(Selector.Window(...))` | 保存窗口定位条件，进程/类名/标题取 AND |
-| `DesktopApp.BindById(enum/string)` | 使用目录逻辑 ID，不是 HWND 或 UIA AutomationId |
-| `DesktopApp.BindByName(name)` | 优先目录别名；没有别名时作为进程名 |
-| `control.Child(selector/enum)` | 产生子作用域定位，不立即查找 |
-| `await control.Find(selector/enum)` | 动态查找，成功返回同定位的 Control，否则 null |
-| `Selector.AnyOf(...)` | 按声明顺序尝试替代定位；匹配歧义时停止 |
-| `selector.Nth(index)` / `.First()` | 显式选择多匹配中的某项 |
-| `selector.Visible()` | 将查找限定到可见元素 |
+| `AutoUISelector.Window(process/className/title/processId)` | 精确范围的 Win32 窗口身份 |
+| `ByName` / `ByAutomationId` / `ByControlType` | UIA 元素语义 |
+| `Css` / `XPath` / `Role` / `Text` / `Label` / `Placeholder` | DOM selector |
+| `Frame` | 显式 iframe 作用域 |
+| `Ocr` / `Point` / `AnchorPoint` | 已校准窗口视觉定位 |
+| `AnyOf` | 有序替代 selector，不消除多匹配歧义 |
+| `Nth` / `First` | 调用方显式选取多匹配 |
 
-UIA 使用 `ByName`、`ByAutomationId`；浏览器使用 `Css/Role/Text/Label/Placeholder/XPath/Frame`；自绘应用使用窗口范围内的 `Ocr` 或经过校准的 `Point/AnchorPoint`。
+CSS、UIA AutomationId、窗口类名和 OCR 文案不会被当成同一种身份。
 
-`Find("名称")/FindByName/Click("名称")/ClickByName` 在桌面映射到 UIA Name，在网页映射到精确文本；需要无障碍名称或指定角色时显式使用 Role/Label。输入框的 GetText 返回当前值，普通 DOM 节点返回可见文本。自绘控件请使用已配置 OCR 的枚举，而不是假定 UIA Name 一定可用。
-
-CSS 不能用于微信原生窗口。浏览器 iframe 要显式 `page.Child(Selector.Frame("iframe..."))`；常规 Playwright selector 支持开放 shadow DOM，但 XPath 不跨 shadow root。原生模态框应单独绑定，不将“同进程任意窗口”当成原窗口。
-
-目录中的原生元素携带其页面归属；例如从主窗口请求“标题输入框”会定位到独立开播设置窗。网页元素仍相对于调用者的实际页面/弹层/行查找。
-
-## Operation
+## operation
 
 ```csharp
-await control.Click().Retry(1).Interval(5000).Timeout(12000).WithCancellation(token);
-Control? child = await control.Find(Selector.ByAutomationId("button-id"));
-Task task = control.Click().Retry(0).AsTask();
+await target.Click().Retry(1).Interval(500).Timeout(5000).WithCancellation(token);
+AutoUIControl? child = await target.Find(AutoUISelector.ByName("Name"));
+Task task = target.Click().Retry(0).AsTask();
 ```
 
-方法调用本身不执行；首次 await/AsTask 才启动。同一操作只运行一次，启动后再改参数会抛 InvalidOperationException。重试参数在创建操作时从 runtime 快照，链式修改仅影响本次操作。
+operation 首次 await/`AsTask()` 才执行，同一实例只执行一次。Retry 只覆盖未找到目标的查找；已发出点击、输入、提交或导航不会因后置检查失败重放。
 
-仅目标未找到时重试；首次查找不等待，后续查找之间等待 Interval。总超时包含间隔。已发出操作、歧义、失焦、不可用或不支持能力均不重放动作。Open 创建页面后不会因导航失败再创建第二页。
+预期交互失败返回 `null`/`false`/`unknown` 并发出 `AutoUIDiagnostic`。非法参数、非法 selector 和取消仍分别抛出异常。
 
-检查委托内的嵌套操作共享外层预算与动作派发标记，不会将多层默认重试相乘。UIA/操作系统已接收的同步命令无法撤回；取消阻止后续派发，浏览器将可取消的动作准备与有界的最终派发分离，不能保证撤销正在执行的命令。
+## 输入与焦点
 
-## 读写和状态
+所有真实输入、截图和 OCR 前必须由调用方显式执行 `ShowIfNotShowing()`/`Show()`。provider 不隐式抢占前台。
 
-- `Click/Input/TypeText/PressKey/Select/Check/Uncheck/Hover` await 后无业务返回值。
-- `Input` 替换文本；`TypeText` 追加。物理键盘只在已验证的前台作用域执行。
-- 无参数 `Check()` 是勾选；带委托 `Check(...)` 是状态检查。
-- `IsSelected/IsChecked/IsEnabled/IsVisible` 返回 bool?；`GetText/GetUrl` 返回 string?。
-- `Check(Func<Control, Task<bool?>>)` 支持未知状态；值类型委托可用泛型 Check，失败返回 null。复杂快照可用 `CheckStatus(check, unknown)` 明确指定未知值。
-- `Exist()` 的 false 必须结合诊断判断；`IsAbsent()` 仅在父作用域仍可验证且目标确实不存在时返回 true。
-- 配置错误与取消不会转成普通交互失败；预期错误通过 Diagnostic 输出，不静默吞掉。
+物理输入会检查 DPI、前台、窗口身份、可见区域、几何与遮挡。`Input` 替换文本；`TypeText` 追加；`Check` 和 `Uncheck` 设置明确目标状态。
 
-## 焦点和视觉
+## 浏览器
 
-`ShowIfNotShowing()` 成功表示已显示、非最小化且确认为前台；已满足返回 true。Windows 拒绝前置时返回 false，不模拟“成功”。
+`AutoUIBrowser.Launch` 管理专用浏览器，`Connect` 连接用户明确提供的 CDP endpoint。专用连接关闭自有浏览器；CDP 连接只断开，不关闭外部页面。
 
-UIA 模式与 DOM 操作可在后台工作；真实输入/OCR 要求前台。屏幕截图检查窗口身份、覆盖区域、虚拟屏幕范围与几何变化。无法确定视觉内容来自正确窗口时失败，不自动切换至全屏 OCR。DPI 宿主必须声明 PerMonitorV2，Runner 已配置。
+`Open` 创建页面，`NavigateTo` 导航已有页面，导航后不会因失败创建第二个标签。DOM 查找必须显式限定 page/frame/element。
 
-`Screenshot()` 返回由调用者 Dispose 的 Bitmap；`ReadOcr()` 读取当前窗口；`Recognize(bitmap)` 识别给定图片，不读取桌面。大图片按 Windows OCR 最大尺寸缩放，返回坐标映射回原图。
+## 一次性调度
 
-OBS 播放检查使用同一截图的文字锚点和白色图标；时间推进只能证明播放，时间静止不能证明暂停。选中源、暂停、播放和未知保持分离。
-
-## 浏览器和探针
-
-Launch 启动专用临时浏览器；Auto 按 Edge、Chrome 安装顺序选择。Connect 要求既有 CDP 端点。Tabs 返回实际标签页，Open 明确创建新标签页，NavigateTo 导航已有页。
-
-释放专用连接会关闭其浏览器；释放 CDP 连接仅断开，不关闭外部页面。调用 Open 在外部浏览器新建的页面也归外部实例，断开后保留。
-
-浏览器原生窗口前置依赖 CDP 进程映射；无法映射本地进程或窗口不唯一时明确失败，不猜选窗口。浏览器原生授权不是 DOM，必须使用校准后的独立窗口 selector。
-
-`Probe(depth, limit)` 使用相同 provider，返回 Nodes 与 Truncated；节点包括 provider、名称、AutomationId、角色、边界、能力、深度和定位提示。DOM 探针不自动跨 iframe，需指定 frame；开放 shadow root 会遍历。UIA 树与 DOM 树不得作为长期节点引用缓存。
-
-## 配置与宿主
-
-运行参数覆盖配置，配置覆盖默认值。不自动加载旧配置、登录态或状态文件。
-
-常用参数：`--config`、`--retry-times`、`--retry-interval-ms`、`--timeout-ms`、`--browser`、`--cdp-endpoint`、`--log-level`、`--temp-dir`。未知、重复或无效参数报错。`--temp-dir` 只修改当前宿主进程的环境，结束时恢复。
-
-selector 覆盖示例（其中身份值必须来自实际探针，不要照填）：
-
-```json
-{
-  "version": 1,
-  "selectors": {
-    "PageId.WeChatLogin": {
-      "provider": "Window",
-      "process": "Weixin",
-      "className": "实际探针确认的类名",
-      "name": "实际窗口标题"
-    }
-  }
-}
+```csharp
+var schedule = AutoUISchedule.Parse(args);
+if (schedule is not null)
+    await schedule.WaitAsync(cancellation);
 ```
 
-日志默认只报告错误类别、操作与目标逻辑 ID，不保存截图、输入或登录数据；`info` 额外输出操作 ID、次数和耗时。`error` 与 `warning` 都保留操作失败信息，不能通过日志级别隐藏失败。截图、OCR、树输出可能包含用户界面文字，只在显式探针调用时输出；导出文件由使用者管理。
+- `--at <ISO8601-with-offset>`：等待绝对时间。
+- `--delay <positive TimeSpan>`：等待相对时间。
+- 两项互斥；未知、重复/多余、无效、无 offset 或已过去的时间明确失败。
+- 没有参数返回 `null`，调用方直接继续。
+- 等待使用 `TimeProvider` 和 CancellationToken，只执行一次，不提供 cron、重叠任务或恢复策略。
 
-`RunUntil(Func<CancellationToken,Task>, DateTimeOffset, TimeSpan, CancellationToken)` 顺序等待每轮检查，按单一 interval 休眠，到截止时取消等待；不接受 async void，不自动下播。调用委托必须配合传入 token；不合作的用户代码无法由库强制终止。
+## 配置
 
-Runner 退出码：0 表示空流程完成/明确后置条件成立，1 表示探针或过程不满足，2 表示参数/配置错误，130 表示取消。真实授权、邀请、商品修改及开播流程需要显式 `examples --execute`。
+Runner 配置优先级为命令行 > JSON 配置 > 默认值。公开配置仅支持重试、超时、浏览器、CDP、日志级别和进程临时目录，不支持 selector map。
+
+诊断不记录输入内容、Cookie 或账号。截图、OCR 和树探针可能包含窗口文字，只在显式命令下输出。
+
+Runner 退出码：0 表示初始化/探针成功，1 表示目标或后置条件不满足，2 表示参数/配置错误，130 表示取消。

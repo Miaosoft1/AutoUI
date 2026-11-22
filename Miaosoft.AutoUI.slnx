@@ -1,0 +1,10 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Miaosoft.AutoUI.Sample/Miaosoft.AutoUI.Sample.csproj" />
+    <Project Path="src/Miaosoft.AutoUI.Runner/Miaosoft.AutoUI.Runner.csproj" />
+    <Project Path="src/Miaosoft.AutoUI/Miaosoft.AutoUI.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Miaosoft.AutoUI.Tests/Miaosoft.AutoUI.Tests.csproj" />
+  </Folder>
+</Solution>
