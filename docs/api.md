@@ -66,16 +66,60 @@ operation 首次 await/`AsTask()` 才执行，同一实例只执行一次。Retr
 
 `Open` 创建页面，`NavigateTo` 导航已有页面，导航后不会因失败创建第二个标签。DOM 查找必须显式限定 page/frame/element。
 
+受控浏览器能力位于 `AutoUIBrowserControl`：
+
+- `EvaluateAsync<T>` 在指定页面上下文执行调用方提供的脚本，并传播取消。
+- `SubscribeNetwork` 按指定页面监听请求、响应和 WebSocket 帧；订阅可释放且不暴露业务 URL。
+- `SendRequest` 使用浏览器关联的 API request context 发送受控 HTTP(S) 请求，只接受明确方法和 JSON/form 输入。
+
+公共 API 不包含平台拉黑规则、Cookie 自动读取、请求头持久化或账号字段。监听和请求方必须限制 URL、目标用户和作用域，且不得重试已发送但未确认的写入请求。
+
+## 外部认证与二维码
+
+`ExternalAuthenticationSession` 通过注入二维码截取、挑战展示和状态轮询委托，异步返回：
+
+- `Succeeded`
+- `Failed`
+- `TimedOut`
+- `Cancelled`
+- `Unavailable`
+
+公共实现不包含平台账号、URL、截图持久化或平台兼容 ID。二维码挑战可由调用方展示在页面或窗口中；轮询不重放已发出的提交或授权操作。
+
+## 浏览器保活
+
+`AutoUIKeepAlive.Start` 为一个保活 tab 维护周期刷新和登录状态检查：
+
+- 默认和抖动由调用方配置；刷新只作用于保活 tab。
+- `ResetActivity` 和 `RunOperationAsync` 重置下一次刷新计时。
+- 业务操作与刷新互斥，避免刷新和点击、输入或导航并发。
+- 状态检查返回 `false` 或无法判定时，保活进入结构化异常状态。
+
 ## 一次性调度
 
 ```csharp
 var schedule = AutoUISchedule.Parse(args);
 if (schedule is not null)
     await schedule.WaitAsync(cancellation);
+
+var window = AutoUISchedule.ParseWindow(
+    ["--duration", "30"],
+    start: plannedStart,
+    clock: runtime.Clock);
+await window.RunWhileAsync(
+    async linkedCancellation =>
+    {
+        await SampleAsync(linkedCancellation);
+        return true;
+    },
+    TimeSpan.FromSeconds(30),
+    cancellation);
 ```
 
 - `--at <ISO8601-with-offset>`：等待绝对时间。
 - `--delay <positive TimeSpan>`：等待相对时间。
+- `ParseWindow` 支持互斥的一次性 `--ending <ISO8601-with-offset>` 或 `--duration <positive-seconds>`；可提供 `start` 作为相对时长锚点，或提供 `defaultDuration` 用于无参数默认窗口。
+- `RunWhileAsync` 持续执行回调到窗口结束或回调返回 `false`；每次等待使用 `TimeProvider` 和 CancellationToken。
 - 两项互斥；未知、重复/多余、无效、无 offset 或已过去的时间明确失败。
 - 没有参数返回 `null`，调用方直接继续。
 - 等待使用 `TimeProvider` 和 CancellationToken，只执行一次，不提供 cron、重叠任务或恢复策略。

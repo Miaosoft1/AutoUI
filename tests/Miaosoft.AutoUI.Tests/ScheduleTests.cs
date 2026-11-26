@@ -55,6 +55,35 @@ public sealed class ScheduleTests
         Assert.AreEqual(DateTimeOffset.UnixEpoch.AddSeconds(5), schedule.RunAt);
     }
 
+    [TestMethod]
+    public void WindowScheduleSupportsDefaultEndingAndDuration()
+    {
+        var clock = new ManualClock();
+        var rehearsal = AutoUISchedule.ParseWindow([], defaultDuration: TimeSpan.FromSeconds(30), clock: clock);
+        Assert.AreEqual(clock.GetUtcNow().AddSeconds(30), rehearsal.RunAt);
+
+        var scheduled = AutoUISchedule.ParseWindow(
+            ["--duration", "45"],
+            start: DateTimeOffset.UnixEpoch.AddSeconds(10),
+            clock: clock);
+        Assert.AreEqual(DateTimeOffset.UnixEpoch.AddSeconds(55), scheduled.RunAt);
+    }
+
+    [TestMethod]
+    public void WindowScheduleSupportsAbsoluteEndingAndRejectsConflict()
+    {
+        var clock = new FixedEpochClock();
+        var schedule = AutoUISchedule.ParseWindow(
+            ["--ending", "1970-01-01T00:01:00Z"],
+            clock: clock);
+        Assert.AreEqual(DateTimeOffset.UnixEpoch.AddMinutes(1), schedule.RunAt);
+
+        Assert.ThrowsExactly<ArgumentException>(() =>
+            AutoUISchedule.ParseWindow(
+                ["--ending", "1970-01-01T00:01:00Z", "--duration", "30"],
+                clock: clock));
+    }
+
     private sealed class FixedEpochClock : TimeProvider
     {
         public override DateTimeOffset GetUtcNow() => DateTimeOffset.UnixEpoch;

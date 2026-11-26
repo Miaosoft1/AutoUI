@@ -44,7 +44,9 @@ applyTo: '**/*'
 
 - `AutoUIBrowser.Launch` 管理专用实例；`Connect` 仅连接显式 CDP endpoint。
 - 释放外部 CDP 连接不关闭用户浏览器、context 或页面。
-- `AutoUISchedule.Parse` 只支持一次性 `--at`/`--delay`；无参数返回 null。
+- `AutoUISchedule.Parse` 支持一次性 `--at`/`--delay`；无参数返回 null。
+- `AutoUISchedule.ParseWindow` 支持互斥的 `--ending`/`--duration` 窗口，并提供可注入的 `start`、默认时长和 `TimeProvider`。
+- `AutoUISchedule.RunWhileAsync` 提供基础库级的定时循环；下游业务不得复制相对时间计算或截止时间等待逻辑。
 - 过去的 `--at` 明确失败，等待接受 `TimeProvider` 和 CancellationToken。
 - Sample 入口只有顶层语句，不声明 class/method，不访问互联网或真实业务。
 
