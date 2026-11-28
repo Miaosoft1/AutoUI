@@ -52,6 +52,40 @@ public sealed class AutoUIBrowser : AutoUIControl, IAsyncDisposable
 public sealed class AutoUIBrowserControl : AutoUIControl
 {
     internal AutoUIBrowserControl(AutoUIRuntime runtime, string pageId) : base(runtime, AutoUISelector.Web("page", pageId), null, "browser-page") { }
+    public AutoUIOperation<T?> EvaluateAsync<T>(string expression, object? arg = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(expression);
+        return New<T?>("Evaluate", async context =>
+        {
+            var node = await Runtime.Resolve(this, context);
+            return await AutoUIBrowserProvider.EvaluateAsync<T>(node, expression, arg, context);
+        }, default);
+    }
+    public AutoUIOperation<AutoUIBrowserNetworkSubscription?> SubscribeNetwork(
+        Action<AutoUIBrowserRequestEvent> onRequest,
+        Action<AutoUIBrowserResponseEvent>? onResponse = null,
+        Action<AutoUIBrowserWebSocketEvent>? onWebSocket = null,
+        bool includePostData = false)
+    {
+        ArgumentNullException.ThrowIfNull(onRequest);
+        return New<AutoUIBrowserNetworkSubscription?>("SubscribeNetwork", async context =>
+        {
+            var node = await Runtime.Resolve(this, context);
+            return await AutoUIBrowserProvider.SubscribeNetworkAsync(
+                node, onRequest, onResponse, onWebSocket, includePostData, context);
+        }, null);
+    }
+    public AutoUIOperation<AutoUIBrowserFetchResult?> SendRequest(
+        AutoUIBrowserFetchRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        request.Validate();
+        return New<AutoUIBrowserFetchResult?>("SendRequest", async context =>
+        {
+            var node = await Runtime.Resolve(this, context);
+            return await AutoUIBrowserProvider.SendRequestAsync(node, request, context);
+        }, null);
+    }
     public AutoUIOperation NavigateTo(string url)
     {
         AutoUIBrowserProvider.ValidateUrl(url);
@@ -68,5 +102,37 @@ public sealed class AutoUIBrowserControl : AutoUIControl
             return true;
         }, false));
     }
+    public AutoUIOperation<bool> Reload() => New("Reload", async context =>
+    {
+        var node = await Runtime.Resolve(this, context);
+        var target = (AutoUIBrowserTarget)node.Handle;
+        if (target.Page is null)
+            throw new AutoUIFailure(FailureKind.Unsupported, "Reload requires a browser tab.");
+        context.MarkActionDispatched();
+        await AutoUIBrowserProvider.Guard(async () =>
+        {
+            await target.Page.ReloadAsync(new()
+            {
+                Timeout = (float)context.RemainingMs,
+                WaitUntil = WaitUntilState.DOMContentLoaded
+            });
+            return true;
+        });
+        return true;
+    }, false);
+    public AutoUIOperation<bool> Close() => New("Close", async context =>
+    {
+        var node = await Runtime.Resolve(this, context);
+        var target = (AutoUIBrowserTarget)node.Handle;
+        if (target.Page is null)
+            throw new AutoUIFailure(FailureKind.Unsupported, "Close requires a browser tab.");
+        context.MarkActionDispatched();
+        await AutoUIBrowserProvider.Guard(async () =>
+        {
+            await target.Page.CloseAsync();
+            return true;
+        });
+        return true;
+    }, false);
     public AutoUIOperation ClickBySelector(string css) => Click(AutoUISelector.Css(css));
 }

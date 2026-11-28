@@ -267,6 +267,97 @@ internal sealed class AutoUIBrowserProvider(AutoUIRuntime runtime) : IAutoUIProv
         }
         finally { await session.DetachAsync(); }
     }
+    internal static Task<T?> EvaluateAsync<T>(
+        AutoUINode node,
+        string expression,
+        object? arg,
+        AutoUIOperationContext context) => Guard<T?>(async () =>
+    {
+        context.ThrowIfCancellationRequested();
+        var target = (AutoUIBrowserTarget)node.Handle;
+        if (target.Page is null)
+            throw new AutoUIFailure(FailureKind.Unsupported, "Evaluate requires a browser tab.");
+        var timeout = (float)context.RemainingMs;
+        var result = arg is null
+            ? await target.Page.EvaluateAsync<T>(expression)
+            : await target.Page.EvaluateAsync<T>(expression, arg);
+        context.ThrowIfCancellationRequested();
+        return result;
+    });
+    internal static Task<AutoUIBrowserNetworkSubscription?> SubscribeNetworkAsync(
+        AutoUINode node,
+        Action<AutoUIBrowserRequestEvent> onRequest,
+        Action<AutoUIBrowserResponseEvent>? onResponse,
+        Action<AutoUIBrowserWebSocketEvent>? onWebSocket,
+        bool includePostData,
+        AutoUIOperationContext context) => Guard<AutoUIBrowserNetworkSubscription?>(async () =>
+    {
+        context.ThrowIfCancellationRequested();
+        var target = (AutoUIBrowserTarget)node.Handle;
+        if (target.Page is null)
+            throw new AutoUIFailure(FailureKind.Unsupported, "Network subscription requires a browser tab.");
+        var page = target.Page;
+
+        void Request(object? sender, IRequest request)
+        {
+            if (!context.Cancellation.IsCancellationRequested)
+                onRequest(new(request.Method, request.Url,
+                    includePostData ? request.PostData : null,
+                    request.ResourceType));
+        }
+        void Response(object? sender, IResponse response)
+        {
+            if (!context.Cancellation.IsCancellationRequested)
+                onResponse?.Invoke(new(response.Url, response.Status, response.Ok));
+        }
+        void WebSocket(object? sender, IWebSocket socket)
+        {
+            if (onWebSocket is null) return;
+            socket.FrameReceived += (_, frame) =>
+            {
+                if (!context.Cancellation.IsCancellationRequested)
+                    onWebSocket(new(socket.Url, "received", frame.Text, frame.Binary));
+            };
+            socket.FrameSent += (_, frame) =>
+            {
+                if (!context.Cancellation.IsCancellationRequested)
+                    onWebSocket(new(socket.Url, "sent", frame.Text, frame.Binary));
+            };
+        }
+
+        page.Request += Request;
+        if (onResponse is not null) page.Response += Response;
+        page.WebSocket += WebSocket;
+        context.ThrowIfCancellationRequested();
+        return new AutoUIBrowserNetworkSubscription(() =>
+        {
+            page.Request -= Request;
+            if (onResponse is not null) page.Response -= Response;
+            page.WebSocket -= WebSocket;
+        });
+    });
+    internal static Task<AutoUIBrowserFetchResult?> SendRequestAsync(
+        AutoUINode node,
+        AutoUIBrowserFetchRequest request,
+        AutoUIOperationContext context) => Guard<AutoUIBrowserFetchResult?>(async () =>
+    {
+        context.ThrowIfCancellationRequested();
+        var target = (AutoUIBrowserTarget)node.Handle;
+        if (target.Page is null)
+            throw new AutoUIFailure(FailureKind.Unsupported, "Browser fetch requires a browser tab.");
+        var timeout = (float)Math.Min(request.TimeoutMs, context.RemainingMs);
+        var options = new APIRequestContextOptions
+        {
+            Method = request.Method,
+            DataString = request.JsonBody,
+            Headers = request.Headers?.ToDictionary(pair => pair.Key, pair => pair.Value),
+            Timeout = timeout,
+            FailOnStatusCode = false
+        };
+        var response = await target.Page.APIRequest.FetchAsync(request.Url, options).WaitAsync(context.Cancellation);
+        context.ThrowIfCancellationRequested();
+        return new(response.Status, response.Ok, await response.TextAsync());
+    });
     public Task<object?> Read(AutoUINode node, UiProperty property, AutoUIOperationContext context) => Guard<object?>(async () =>
     {
         context.ThrowIfCancellationRequested();

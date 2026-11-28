@@ -1,5 +1,8 @@
 using Microsoft.Playwright;
 using Miaosoft.AutoUI.Providers;
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
 
 namespace Miaosoft.AutoUI.Tests;
 
@@ -103,6 +106,131 @@ public sealed class BrowserTests
         }
         Assert.IsTrue(external.IsConnected);
         Assert.AreEqual("external fixture", await original.InnerTextAsync("p"));
+    }
+    [TestMethod]
+    public async Task BrowserEvaluateAndNetworkSubscriptionWorkLocally()
+    {
+        await using var runtime = new AutoUIRuntime { Options = new(0, 1, 10000) };
+        await using var browser = await AutoUIBrowser.Launch(runtime: runtime, headless: true);
+        Assert.IsNotNull(browser);
+        var page = await browser.Open("data:text/html,<title>fixture</title>");
+        Assert.IsNotNull(page);
+        var native = NativePage(runtime, page);
+        var title = await page.EvaluateAsync<string>("() => document.title");
+        Assert.AreEqual("fixture", title);
+
+        var requests = new System.Collections.Concurrent.ConcurrentQueue<AutoUIBrowserRequestEvent>();
+        await using var subscription = await page.SubscribeNetwork(requests.Enqueue);
+        Assert.IsNotNull(subscription);
+        await native.EvaluateAsync("() => document.title='trigger'");
+        await native.EvaluateAsync("() => { const link=document.createElement('link'); link.rel='stylesheet'; link.href='https://example.invalid/trigger.css'; document.head.append(link); }");
+        await SpinUntil(() => requests.Any(r => r.Url.Contains("trigger")));
+        await subscription.DisposeAsync();
+    }
+
+    [TestMethod]
+    public async Task BrowserFetchSendsGetAndReturnsStatusLocally()
+    {
+        await using var runtime = new AutoUIRuntime { Options = new(0, 1, 10000) };
+        await using var browser = await AutoUIBrowser.Launch(runtime: runtime, headless: true);
+        Assert.IsNotNull(browser);
+        var page = await browser.Open("about:blank");
+        Assert.IsNotNull(page);
+
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        var server = Task.Run(async () =>
+        {
+            using var client = await listener.AcceptTcpClientAsync();
+            await using var stream = client.GetStream();
+            var buffer = new byte[1];
+            await stream.ReadExactlyAsync(buffer);
+            var content = Encoding.ASCII.GetBytes("OK");
+            var headers = Encoding.ASCII.GetBytes(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: close\r\n\r\n");
+            await stream.WriteAsync(headers);
+            await stream.WriteAsync(content);
+        });
+
+        var result = await page.SendRequest(
+            new($"http://127.0.0.1:{port}/fixture", "GET"));
+        Assert.IsNotNull(result);
+        Assert.AreEqual(200, result.Status);
+        Assert.IsTrue(result.Ok);
+        Assert.AreEqual("OK", result.Text);
+        await server.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [TestMethod]
+    public async Task BrowserFetchRejectsInvalidInput()
+    {
+        await using var runtime = new AutoUIRuntime { Options = new(0, 1, 10000) };
+        await using var browser = await AutoUIBrowser.Launch(runtime: runtime, headless: true);
+        Assert.IsNotNull(browser);
+        var page = await browser.Open("about:blank");
+        Assert.IsNotNull(page);
+        var invalidRequest = new AutoUIBrowserFetchRequest("not-a-url", "POST", "{");
+        Assert.ThrowsExactly<ArgumentException>(() => invalidRequest.Validate());
+    }
+
+    [TestMethod]
+    public async Task KeepAliveRefreshesOnScheduleAndActivityResetsTimer()
+    {
+        var clock = new ManualClock();
+        await using var runtime = new AutoUIRuntime { Options = new(0, 1, 10000) };
+        await using var browser = await AutoUIBrowser.Launch(runtime: runtime, headless: true);
+        Assert.IsNotNull(browser);
+        var page = await browser.Open("about:blank");
+        Assert.IsNotNull(page);
+        var checks = 0;
+        await using var keepAlive = AutoUIKeepAlive.Start(page, new(
+            TimeSpan.FromSeconds(30),
+            JitterFraction: 0,
+            StatusCheck: _ =>
+            {
+                checks++;
+                return Task.FromResult<bool?>(true);
+            }), clock);
+
+        clock.Advance(30000);
+        await SpinUntil(() => checks == 1);
+
+        keepAlive.ResetActivity();
+        clock.Advance(29999);
+        Assert.AreEqual(1, checks);
+        clock.Advance(1);
+        await SpinUntil(() => checks == 2);
+    }
+    [TestMethod]
+    public async Task KeepAliveDroppedLoginFailsLaterOperations()
+    {
+        var clock = new ManualClock();
+        await using var runtime = new AutoUIRuntime { Options = new(0, 1, 10000) };
+        await using var browser = await AutoUIBrowser.Launch(runtime: runtime, headless: true);
+        Assert.IsNotNull(browser);
+        var page = await browser.Open("about:blank");
+        Assert.IsNotNull(page);
+        var authenticated = true;
+        await using var keepAlive = AutoUIKeepAlive.Start(page, new(
+            TimeSpan.FromSeconds(30),
+            JitterFraction: 0,
+            StatusCheck: _ => Task.FromResult<bool?>(authenticated)), clock);
+
+        authenticated = false;
+        clock.Advance(30000);
+        await SpinUntil(() =>
+        {
+            try { keepAlive.EnsureHealthy(); return false; }
+            catch (AutoUIFailure) { return true; }
+        });
+        await Assert.ThrowsExactlyAsync<AutoUIFailure>(async () =>
+            await keepAlive.RunOperationAsync(_ => Task.FromResult(true)));
+    }
+    private static async Task SpinUntil(Func<bool> condition)
+    {
+        for (var i = 0; i < 300 && !condition(); i++) await Task.Delay(10);
+        Assert.IsTrue(condition(), "Asynchronous continuation did not finish.");
     }
     internal static IPage NativePage(AutoUIRuntime runtime, AutoUIBrowserControl page) =>
         runtime.Browsers.Values.SelectMany(c => c.Pages).Single(p => p.Key == page.Selector.Value).Value;
