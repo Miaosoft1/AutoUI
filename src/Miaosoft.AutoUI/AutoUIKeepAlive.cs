@@ -20,7 +20,7 @@ public sealed record AutoUIKeepAliveOptions(
 
 public sealed class AutoUIKeepAlive : IAsyncDisposable
 {
-    private readonly AutoUIBrowserControl _page;
+    private AutoUIBrowserControl _page;
     private readonly AutoUIKeepAliveOptions _options;
     private readonly TimeProvider _clock;
     private readonly CancellationTokenSource _shutdown = new();
@@ -70,6 +70,23 @@ public sealed class AutoUIKeepAlive : IAsyncDisposable
     {
         lock (_gate)
         {
+            _failure = null;
+            _nextRefresh = _clock.GetUtcNow().Add(CreateJitteredInterval());
+            _activity.Writer.TryWrite(true);
+            if (_stopped)
+            {
+                _stopped = false;
+                _loop = RunAsync();
+            }
+        }
+    }
+
+    public void Rebind(AutoUIBrowserControl page)
+    {
+        ArgumentNullException.ThrowIfNull(page);
+        lock (_gate)
+        {
+            _page = page;
             _failure = null;
             _nextRefresh = _clock.GetUtcNow().Add(CreateJitteredInterval());
             _activity.Writer.TryWrite(true);
@@ -153,11 +170,13 @@ public sealed class AutoUIKeepAlive : IAsyncDisposable
         await _operationGate.WaitAsync(cancellation).ConfigureAwait(false);
         try
         {
-            if (!await _page.Reload().Retry(0).WithCancellation(cancellation))
+            AutoUIBrowserControl page;
+            lock (_gate) page = _page;
+            if (!await page.Reload().Retry(0).WithCancellation(cancellation))
                 throw new AutoUIFailure(FailureKind.Unavailable,
                     "Cannot refresh the browser keep-alive tab.");
 
-            var authenticated = await _page
+            var authenticated = await page
                 .Check(_options.StatusCheck)
                 .Retry(0)
                 .WithCancellation(cancellation);
