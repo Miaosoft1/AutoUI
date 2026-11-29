@@ -1,3 +1,5 @@
+using System.Globalization;
+
 namespace Miaosoft.AutoUI.Tests;
 
 [TestClass]
@@ -82,6 +84,52 @@ public sealed class ScheduleTests
             AutoUISchedule.ParseWindow(
                 ["--ending", "1970-01-01T00:01:00Z", "--duration", "30"],
                 clock: clock));
+    }
+
+    [TestMethod]
+    public void StartWithoutADateTakesTheNextOccurrenceOfThatLocalTime()
+    {
+        var clock = new ManualClock();
+        var localNow = TimeZoneInfo.ConvertTime(clock.GetUtcNow(), TimeZoneInfo.Local);
+        var target = new TimeOnly(20, 0, 30);
+
+        var schedule = AutoUISchedule.ParseStart("20:00:30", clock);
+
+        var resolved = TimeZoneInfo.ConvertTime(schedule.RunAt, TimeZoneInfo.Local);
+        Assert.AreEqual(target, TimeOnly.FromDateTime(resolved.DateTime));
+        Assert.AreEqual(
+            target > TimeOnly.FromDateTime(localNow.DateTime) ? localNow.Date : localNow.Date.AddDays(1),
+            resolved.Date);
+        Assert.IsGreaterThan(clock.GetUtcNow(), schedule.RunAt);
+    }
+
+    [TestMethod]
+    public void StartWithoutADateRollsToOneDayLaterOnceTheTimeHasArrived()
+    {
+        var clock = new ManualClock();
+        var localNow = TimeZoneInfo.ConvertTime(clock.GetUtcNow(), TimeZoneInfo.Local);
+        var now = TimeOnly.FromDateTime(localNow.DateTime);
+
+        var schedule = AutoUISchedule.ParseStart(
+            now.ToString("HH:mm:ss", CultureInfo.InvariantCulture), clock);
+
+        var resolved = TimeZoneInfo.ConvertTime(schedule.RunAt, TimeZoneInfo.Local);
+        Assert.AreEqual(now, TimeOnly.FromDateTime(resolved.DateTime));
+        Assert.AreEqual(localNow.Date.AddDays(1), resolved.Date);
+        Assert.IsGreaterThan(clock.GetUtcNow(), schedule.RunAt);
+    }
+
+    [TestMethod]
+    public void StartKeepsAnExplicitTimestampAndRejectsInvalidValues()
+    {
+        var clock = new FixedEpochClock();
+
+        var schedule = AutoUISchedule.ParseStart("1970-01-01T00:01:00+00:00", clock);
+        Assert.AreEqual(DateTimeOffset.UnixEpoch.AddMinutes(1), schedule.RunAt);
+
+        Assert.ThrowsExactly<ArgumentException>(() => AutoUISchedule.ParseStart("25:00", clock));
+        Assert.ThrowsExactly<ArgumentException>(() => AutoUISchedule.ParseStart("not-a-time", clock));
+        Assert.ThrowsExactly<ArgumentException>(() => AutoUISchedule.ParseStart(" ", clock));
     }
 
     private sealed class FixedEpochClock : TimeProvider

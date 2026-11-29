@@ -119,6 +119,7 @@ await window.RunWhileAsync(
 - `--at <ISO8601-with-offset>`：等待绝对时间。
 - `--delay <positive TimeSpan>`：等待相对时间。
 - `ParseWindow` 支持互斥的一次性 `--ending <ISO8601-with-offset>` 或 `--duration <positive-seconds>`；可提供 `start` 作为相对时长锚点，或提供 `defaultDuration` 用于无参数默认窗口。
+- `ParseStart` 接受带日期的绝对时间，或只有本地时刻的 `HH:mm` / `HH:mm:ss`；只有时刻时取该时刻的下一次出现（今日尚未到用今日，否则用明日），按本地时区和该日期自身的 offset 计算。带日期的值原样返回，已过去的时间由调用方拒绝。
 - `RunWhileAsync` 持续执行回调到窗口结束或回调返回 `false`；每次等待使用 `TimeProvider` 和 CancellationToken。
 - 两项互斥；未知、重复/多余、无效、无 offset 或已过去的时间明确失败。
 - 没有参数返回 `null`，调用方直接继续。

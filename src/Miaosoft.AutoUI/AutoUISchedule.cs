@@ -5,6 +5,11 @@ namespace Miaosoft.AutoUI;
 
 public sealed class AutoUISchedule
 {
+    private static readonly Regex TimeOfDayPattern = new(
+        @"^(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$",
+        RegexOptions.CultureInvariant,
+        TimeSpan.FromSeconds(1));
+
     private readonly DateTimeOffset _runAt;
     private readonly TimeProvider _clock;
 
@@ -20,6 +25,53 @@ public sealed class AutoUISchedule
     {
         return new(runAt, clock ?? TimeProvider.System);
     }
+
+    /// <summary>
+    /// Parses a scheduled start that may omit the date. A bare local time of day ("20:00" or
+    /// "20:00:30") resolves to the next occurrence of that local time: today when it is still ahead
+    /// and tomorrow otherwise. A value that carries a date is parsed as an absolute timestamp and kept
+    /// as given, including one that already passed, so the caller owns the future check.
+    /// </summary>
+    public static AutoUISchedule ParseStart(string text, TimeProvider? clock = null)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        clock ??= TimeProvider.System;
+        var value = text.Trim();
+        if (TimeOfDayPattern.IsMatch(value))
+            return new(NextLocalOccurrence(ReadTimeOfDay(value), clock), clock);
+        if (!DateTimeOffset.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.AllowWhiteSpaces,
+                out var explicitStart))
+            throw new ArgumentException(
+                "The start must be a local time of day (HH:mm or HH:mm:ss) or a timestamp with a date.");
+        return new(explicitStart, clock);
+    }
+
+    private static TimeOnly ReadTimeOfDay(string value)
+    {
+        var parts = value.Split(':');
+        var hour = int.Parse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture);
+        var minute = int.Parse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture);
+        var second = parts.Length > 2
+            ? int.Parse(parts[2], NumberStyles.None, CultureInfo.InvariantCulture)
+            : 0;
+        return new TimeOnly(hour, minute, second);
+    }
+
+    // The occurrence is computed on the local wall clock and takes the offset of its own date, so a
+    // value without a date needs no offset and a zone change (e.g. DST) cannot shift the wall time.
+    private static DateTimeOffset NextLocalOccurrence(TimeOnly timeOfDay, TimeProvider clock)
+    {
+        var zone = TimeZoneInfo.Local;
+        var utcNow = clock.GetUtcNow();
+        var localNow = TimeZoneInfo.ConvertTime(utcNow, zone);
+        var occurrence = LocalInstant(localNow.Date + timeOfDay.ToTimeSpan(), zone);
+        if (occurrence <= utcNow)
+            occurrence = LocalInstant(localNow.Date.AddDays(1) + timeOfDay.ToTimeSpan(), zone);
+        return occurrence;
+    }
+
+    private static DateTimeOffset LocalInstant(DateTime wallClock, TimeZoneInfo zone) =>
+        new(DateTime.SpecifyKind(wallClock, DateTimeKind.Unspecified), zone.GetUtcOffset(wallClock));
 
     public static AutoUISchedule ParseWindow(
         IReadOnlyList<string> args,

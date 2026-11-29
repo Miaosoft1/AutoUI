@@ -32,6 +32,10 @@ dotnet run --project .\src\Miaosoft.AutoUI.Sample -- --at 2026-12-01T09:00:00+08
 
 Sample 打开本地 `data:` 页面并点击固定按钮，随后启动一个新 Notepad 进程，使用 PID 限定窗口，通过 UIA 自动化 ID 或 Edit ControlType attach，输入固定非敏感文本，验证后清空。Sample 不声明 class 或 method，不访问网络、账号或业务平台。
 
+## 调度
+
+`AutoUISchedule.Parse` 解析一次性 `--at`/`--delay`；`AutoUISchedule.ParseWindow` 解析 `--ending`/`--duration` 窗口；`AutoUISchedule.ParseStart` 解析开始时间，带日期的值按绝对时间，只有本地时刻（`HH:mm` 或 `HH:mm:ss`）时取该时刻的下一次出现——今日尚未到用今日，否则用明日。
+
 ## attach 与 selector
 
 ```csharp
