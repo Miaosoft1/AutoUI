@@ -134,5 +134,27 @@ public sealed class AutoUIBrowserControl : AutoUIControl
         });
         return true;
     }, false);
+    // Overrides the tab viewport with the browser's own device-metrics emulation. A page laid out for a
+    // fixed minimum size (a 1080p console) then fits a display whose CSS viewport is smaller, without
+    // touching the page styles: the browser scales the whole tab, exactly like a browser zoom level.
+    public AutoUIOperation<bool> SetViewport(int width, int height)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(width);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(height);
+        return New("SetViewport", async context =>
+        {
+            var node = await Runtime.Resolve(this, context);
+            var target = (AutoUIBrowserTarget)node.Handle;
+            if (target.Page is null)
+                throw new AutoUIFailure(FailureKind.Unsupported, "SetViewport requires a browser tab.");
+            context.MarkActionDispatched();
+            await AutoUIBrowserProvider.Guard(async () =>
+            {
+                await target.Page.SetViewportSizeAsync(width, height);
+                return true;
+            });
+            return true;
+        }, false);
+    }
     public AutoUIOperation ClickBySelector(string css) => Click(AutoUISelector.Css(css));
 }
