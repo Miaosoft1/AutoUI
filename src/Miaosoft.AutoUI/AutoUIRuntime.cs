@@ -57,10 +57,12 @@ public sealed class AutoUIRuntime : IAsyncDisposable
     }
     internal IAutoUIProvider Provider(ProviderKind kind) => _providers.TryGetValue(kind, out var provider)
         ? provider : throw new AutoUIFailure(FailureKind.Unsupported, $"Provider {kind} is not installed.");
+    // Diagnostics are reported through the event only: a library must not write to the console of the
+    // application that drives it, and that application is the only one that can filter a line it does
+    // not own.
     internal void Report(AutoUIDiagnostic diagnostic)
     {
         Interlocked.Increment(ref _failureCount);
-        Console.Error.WriteLine($"[{diagnostic.Kind}] {diagnostic.Operation} {diagnostic.Target}: {diagnostic.Message}");
         Diagnostic?.Invoke(diagnostic);
     }
     internal void ThrowIfDisposed() => ObjectDisposedException.ThrowIf(_disposed, this);
