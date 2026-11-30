@@ -2,6 +2,9 @@ using System.Text.Json;
 
 namespace Miaosoft.AutoUI;
 
+/// <summary>
+/// A filtered browser request. Post data and headers are present only when explicitly requested.
+/// </summary>
 public sealed record AutoUIBrowserRequestEvent(
     string Method,
     string Url,

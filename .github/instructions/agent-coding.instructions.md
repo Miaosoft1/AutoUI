@@ -44,6 +44,9 @@ applyTo: '**/*'
 
 - `AutoUIBrowser.Launch` 管理专用实例；`Connect` 仅连接显式 CDP endpoint。
 - 释放外部 CDP 连接不关闭用户浏览器、context 或页面。
+- `SubscribeNetwork` 默认只交付请求/响应元数据；POST body、请求头和响应正文必须逐项 opt-in。
+- 网络正文或敏感头只能通过 allowlist/filter 捕获；filter 必须在读取正文前生效，不允许先读取全部响应再由下游丢弃。
+- `AutoUIBrowserNetworkSubscription.DisposeAsync` 必须等待响应读取队列结束；回调异常显式传播，不做 success-shaped fallback。
 - `AutoUISchedule.Parse` 支持一次性 `--at`/`--delay`；无参数返回 null。
 - `AutoUISchedule.ParseWindow` 支持互斥的 `--ending`/`--duration` 窗口，并提供可注入的 `start`、默认时长和 `TimeProvider`。
 - `AutoUISchedule.RunWhileAsync` 提供基础库级的定时循环；下游业务不得复制相对时间计算或截止时间等待逻辑。

@@ -61,6 +61,10 @@ public sealed class AutoUIBrowserControl : AutoUIControl
             return await AutoUIBrowserProvider.EvaluateAsync<T>(node, expression, arg, context);
         }, default);
     }
+    /// <summary>
+    /// Subscribes to the current page. Request bodies, selected request headers and response text are
+    /// opt-in; URL filters run before the corresponding event is collected or read.
+    /// </summary>
     public AutoUIOperation<AutoUIBrowserNetworkSubscription?> SubscribeNetwork(
         Action<AutoUIBrowserRequestEvent> onRequest,
         Action<AutoUIBrowserResponseEvent>? onResponse = null,

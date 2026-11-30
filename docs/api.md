@@ -74,6 +74,26 @@ operation 首次 await/`AsTask()` 才执行，同一实例只执行一次。Retr
 
 公共 API 不包含平台拉黑规则、Cookie 自动读取、请求头持久化或账号字段。监听和请求方必须限制 URL、目标用户和作用域，且不得重试已发送但未确认的写入请求。
 
+网络订阅默认只返回请求/响应元数据。下游可以显式选择：
+
+- `includePostData=true`：交付请求 POST body。
+- `includeRequestHeaders`：仅交付名称 allowlist 中的请求头。
+- `includeResponseText=true`：读取响应正文。
+- `requestFilter` / `responseFilter`：在采集正文或事件前按 URL 限定范围。
+
+```csharp
+await using var subscription = await page.SubscribeNetwork(
+    onRequest,
+    onResponse,
+    includePostData: true,
+    includeResponseText: true,
+    includeRequestHeaders: ["x-required-header"],
+    requestFilter: url => new Uri(url).AbsolutePath == "/calibrated/request",
+    responseFilter: url => new Uri(url).AbsolutePath == "/calibrated/response");
+```
+
+正文和敏感请求头只在 opt-in 时读取；响应 filter 必须在正文读取前执行。`DisposeAsync` 释放事件并等待已排队响应读取结束，回调异常不会被转成成功。
+
 ## 外部认证与二维码
 
 `ExternalAuthenticationSession` 通过注入二维码截取、挑战展示和状态轮询委托，异步返回：

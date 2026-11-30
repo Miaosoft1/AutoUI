@@ -56,6 +56,21 @@ attach 按顺序尝试候选，只在未找到时继续。歧义不会静默选�
 
 下游业务必须显式提供搜索字段、URL 和后置检查。公开库没有应用 ID、页面 ID、Catalog 或 selector override。
 
+## 浏览器网络订阅
+
+`AutoUIBrowserControl.SubscribeNetwork` 默认只返回请求/响应元数据。请求体、响应正文和请求头均为 opt-in；可在读取正文前通过 URL filter 限定范围，并用 header allowlist 限制敏感字段。订阅在释放时等待已排队响应读取结束。
+
+```csharp
+await using var subscription = await page.SubscribeNetwork(
+    onRequest,
+    onResponse,
+    includePostData: true,
+    includeResponseText: true,
+    includeRequestHeaders: ["x-required-header"],
+    requestFilter: url => new Uri(url).AbsolutePath == "/calibrated/request",
+    responseFilter: url => new Uri(url).AbsolutePath == "/calibrated/response");
+```
+
 ## Runner
 
 ```powershell
