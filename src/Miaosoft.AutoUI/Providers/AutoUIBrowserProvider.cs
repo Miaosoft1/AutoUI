@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Drawing;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using System.Threading.Channels;
 using Microsoft.Playwright;
 
 namespace Miaosoft.AutoUI.Providers;
@@ -290,6 +291,10 @@ internal sealed class AutoUIBrowserProvider(AutoUIRuntime runtime) : IAutoUIProv
         Action<AutoUIBrowserResponseEvent>? onResponse,
         Action<AutoUIBrowserWebSocketEvent>? onWebSocket,
         bool includePostData,
+        bool includeResponseText,
+        IReadOnlyCollection<string>? includeRequestHeaders,
+        Func<string, bool>? requestFilter,
+        Func<string, bool>? responseFilter,
         AutoUIOperationContext context) => Guard<AutoUIBrowserNetworkSubscription?>(async () =>
     {
         context.ThrowIfCancellationRequested();
@@ -297,18 +302,35 @@ internal sealed class AutoUIBrowserProvider(AutoUIRuntime runtime) : IAutoUIProv
         if (target.Page is null)
             throw new AutoUIFailure(FailureKind.Unsupported, "Network subscription requires a browser tab.");
         var page = target.Page;
+        var requestHeaders = includeRequestHeaders is null
+            ? new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            : new HashSet<string>(includeRequestHeaders, StringComparer.OrdinalIgnoreCase);
+        var responses = Channel.CreateUnbounded<IResponse>();
+        var disposed = 0;
 
         void Request(object? sender, IRequest request)
         {
-            if (!context.Cancellation.IsCancellationRequested)
-                onRequest(new(request.Method, request.Url,
-                    includePostData ? request.PostData : null,
-                    request.ResourceType));
+            if (context.Cancellation.IsCancellationRequested || Volatile.Read(ref disposed) != 0)
+                return;
+            if (requestFilter is not null && !requestFilter(request.Url))
+                return;
+            var capturedHeaders = requestHeaders.Count == 0
+                ? null
+                : request.Headers
+                    .Where(pair => requestHeaders.Contains(pair.Key))
+                    .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.OrdinalIgnoreCase);
+            onRequest(new(request.Method, request.Url,
+                includePostData ? request.PostData : null,
+                request.ResourceType,
+                capturedHeaders));
         }
         void Response(object? sender, IResponse response)
         {
-            if (!context.Cancellation.IsCancellationRequested)
-                onResponse?.Invoke(new(response.Url, response.Status, response.Ok));
+            if (context.Cancellation.IsCancellationRequested || Volatile.Read(ref disposed) != 0)
+                return;
+            if (responseFilter is not null && !responseFilter(response.Url))
+                return;
+            responses.Writer.TryWrite(response);
         }
         void WebSocket(object? sender, IWebSocket socket)
         {
@@ -328,12 +350,38 @@ internal sealed class AutoUIBrowserProvider(AutoUIRuntime runtime) : IAutoUIProv
         page.Request += Request;
         if (onResponse is not null) page.Response += Response;
         page.WebSocket += WebSocket;
+        var responsePump = onResponse is null
+            ? Task.CompletedTask
+            : Task.Run(async () =>
+            {
+                await foreach (var response in responses.Reader.ReadAllAsync())
+                {
+                    string? text = null;
+                    string? diagnostic = null;
+                    if (includeResponseText)
+                    {
+                        try
+                        {
+                            text = await response.TextAsync();
+                        }
+                        catch (Exception error) when (error is PlaywrightException or TimeoutException)
+                        {
+                            diagnostic = $"{error.GetType().Name}: {error.Message}";
+                        }
+                    }
+                    if (Volatile.Read(ref disposed) == 0 || !responses.Reader.Completion.IsCompleted)
+                        onResponse(new(response.Url, response.Status, response.Ok, text, diagnostic));
+                }
+            });
         context.ThrowIfCancellationRequested();
-        return new AutoUIBrowserNetworkSubscription(() =>
+        return new AutoUIBrowserNetworkSubscription(async () =>
         {
             page.Request -= Request;
             if (onResponse is not null) page.Response -= Response;
             page.WebSocket -= WebSocket;
+            Volatile.Write(ref disposed, 1);
+            responses.Writer.TryComplete();
+            await responsePump;
         });
     });
     internal static Task<AutoUIBrowserFetchResult?> SendRequestAsync(

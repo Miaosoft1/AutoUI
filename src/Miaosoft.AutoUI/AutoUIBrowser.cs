@@ -65,14 +65,19 @@ public sealed class AutoUIBrowserControl : AutoUIControl
         Action<AutoUIBrowserRequestEvent> onRequest,
         Action<AutoUIBrowserResponseEvent>? onResponse = null,
         Action<AutoUIBrowserWebSocketEvent>? onWebSocket = null,
-        bool includePostData = false)
+        bool includePostData = false,
+        bool includeResponseText = false,
+        IReadOnlyCollection<string>? includeRequestHeaders = null,
+        Func<string, bool>? requestFilter = null,
+        Func<string, bool>? responseFilter = null)
     {
         ArgumentNullException.ThrowIfNull(onRequest);
         return New<AutoUIBrowserNetworkSubscription?>("SubscribeNetwork", async context =>
         {
             var node = await Runtime.Resolve(this, context);
             return await AutoUIBrowserProvider.SubscribeNetworkAsync(
-                node, onRequest, onResponse, onWebSocket, includePostData, context);
+                node, onRequest, onResponse, onWebSocket, includePostData, includeResponseText,
+                includeRequestHeaders, requestFilter, responseFilter, context);
         }, null);
     }
     public AutoUIOperation<AutoUIBrowserFetchResult?> SendRequest(

@@ -129,6 +129,60 @@ public sealed class BrowserTests
     }
 
     [TestMethod]
+    public async Task BrowserNetworkSubscriptionCanCaptureSelectedHeadersAndResponseText()
+    {
+        await using var runtime = new AutoUIRuntime { Options = new(0, 1, 10000) };
+        await using var browser = await AutoUIBrowser.Launch(runtime: runtime, headless: true);
+        Assert.IsNotNull(browser);
+        var page = await browser.Open("about:blank");
+        Assert.IsNotNull(page);
+        var native = NativePage(runtime, page);
+
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        var server = Task.Run(async () =>
+        {
+            using var client = await listener.AcceptTcpClientAsync();
+            await using var stream = client.GetStream();
+            var request = new byte[8192];
+            var read = await stream.ReadAsync(request);
+            var body = Encoding.UTF8.GetBytes("""{"ok":true}""");
+            var headers = Encoding.ASCII.GetBytes(
+                "HTTP/1.1 200 OK\r\n" +
+                "Content-Type: application/json\r\n" +
+                "Access-Control-Allow-Origin: *\r\n" +
+                $"Content-Length: {body.Length}\r\n" +
+                "Connection: close\r\n\r\n");
+            await stream.WriteAsync(headers);
+            await stream.WriteAsync(body);
+            Assert.IsGreaterThan(read, 0);
+        });
+
+        var requests = new System.Collections.Concurrent.ConcurrentQueue<AutoUIBrowserRequestEvent>();
+        var responses = new System.Collections.Concurrent.ConcurrentQueue<AutoUIBrowserResponseEvent>();
+        await using var subscription = await page.SubscribeNetwork(
+            requests.Enqueue,
+            responses.Enqueue,
+            includeResponseText: true,
+            includeRequestHeaders: ["accept"]);
+        Assert.IsNotNull(subscription);
+
+        await native.EvaluateAsync(
+            "(url) => fetch(url, { headers: { Accept: 'application/x-fixture' } }).then(r => r.text())",
+            $"http://127.0.0.1:{port}/fixture");
+        await SpinUntil(() =>
+            requests.Any(request => request.Url.Contains("/fixture")) &&
+            responses.Any(response => response.Url.Contains("/fixture") &&
+                response.Text == """{"ok":true}"""));
+
+        Assert.AreEqual(
+            "application/x-fixture",
+            requests.Single(request => request.Url.Contains("/fixture")).Headers?["accept"]);
+        await server.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [TestMethod]
     public async Task BrowserFetchSendsGetAndReturnsStatusLocally()
     {
         await using var runtime = new AutoUIRuntime { Options = new(0, 1, 10000) };

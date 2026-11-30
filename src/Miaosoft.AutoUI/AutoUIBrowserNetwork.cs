@@ -6,12 +6,15 @@ public sealed record AutoUIBrowserRequestEvent(
     string Method,
     string Url,
     string? PostData,
-    string ResourceType);
+    string ResourceType,
+    IReadOnlyDictionary<string, string>? Headers = null);
 
 public sealed record AutoUIBrowserResponseEvent(
     string Url,
     int Status,
-    bool Ok);
+    bool Ok,
+    string? Text = null,
+    string? Diagnostic = null);
 
 public sealed record AutoUIBrowserWebSocketEvent(
     string Url,
@@ -49,15 +52,14 @@ public sealed record AutoUIBrowserFetchResult(
 
 public sealed class AutoUIBrowserNetworkSubscription : IAsyncDisposable
 {
-    private readonly Action _unsubscribe;
+    private readonly Func<Task> _unsubscribe;
     private int _disposed;
 
-    internal AutoUIBrowserNetworkSubscription(Action unsubscribe) => _unsubscribe = unsubscribe;
+    internal AutoUIBrowserNetworkSubscription(Func<Task> unsubscribe) => _unsubscribe = unsubscribe;
 
     public async ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
-        _unsubscribe();
-        await Task.CompletedTask;
+        await _unsubscribe();
     }
 }
