@@ -5,7 +5,7 @@ namespace Miaosoft.AutoUI;
 
 public enum ProviderKind { Window, Uia, Browser, Ocr, Point }
 public enum MatchMode { Exact, Contains, Regex, StartsWith }
-public enum UiAction { Click, Input, TypeText, Check, Uncheck, Select, Hover, Show, PressKey }
+public enum UiAction { Click, Input, TypeText, Check, Uncheck, Select, Hover, Show, ShowTab, PressKey }
 public enum UiProperty { Text, Selected, Checked, Enabled, Visible, Url }
 
 public sealed record AutoUISelector

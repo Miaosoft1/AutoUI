@@ -76,7 +76,22 @@ internal sealed class AutoUIBrowserProvider(AutoUIRuntime runtime) : IAutoUIProv
                 if (File.Exists(Path.Combine(root, relative))) return channel;
         throw new AutoUIFailure(FailureKind.Missing, "Install Edge or Chrome; no browser will be downloaded automatically.");
     }
-    internal static async Task<AutoUIBrowser?> Launch(BrowserKind kind, bool headless, AutoUIOperationContext context)
+    // The user agent Chromium's own headed build sends. Only the platform token has to be composed: it
+    // is reduced to major.0.0.0, and the browser's own version is the part that has to match the
+    // installed browser, so nothing is pinned that a normal upgrade would invalidate.
+    private static string UserAgent(string? version)
+    {
+        var parts = version?.Split('.');
+        var major = parts is { Length: > 0 } && !string.IsNullOrWhiteSpace(parts[0]) ? parts[0] : "140";
+        var token = major + ".0.0.0";
+        return "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) " +
+            $"Chrome/{token} Safari/537.36 Edg/{token}";
+    }
+    internal static async Task<AutoUIBrowser?> Launch(
+        BrowserKind kind,
+        bool headless,
+        AutoUIOperationContext context,
+        IReadOnlyList<string>? permissions = null)
     {
         var channel = Detect(kind);
         context.MarkActionDispatched();
@@ -89,7 +104,27 @@ internal sealed class AutoUIBrowserProvider(AutoUIRuntime runtime) : IAutoUIProv
                 Channel = channel, Headless = headless, Timeout = (float)context.RemainingMs,
                 Args = ["--no-first-run", "--no-default-browser-check"]
             }));
-            var browserContext = await Guard(() => browser.NewContextAsync(new() { ViewportSize = ViewportSize.NoViewport }));
+            var browserContext = await Guard(() => browser.NewContextAsync(new()
+            {
+                ViewportSize = ViewportSize.NoViewport,
+                // The browser is part of the surface the site sees, and Chromium's headless agent carries
+                // the "HeadlessChrome" token. The Channels platform reacts to that token by redirecting a
+                // platform page to its home page (measured 2026-12-02: /platform/live/home and the
+                // commodity link stay with the browser's own agent and land on /platform/ with the
+                // headless one). Pinning the agent for both modes keeps the page flow identical, so no
+                // caller has to know which mode it runs in.
+                UserAgent = UserAgent(browser.Version)
+            }));
+            // Permissions are part of the browser, not of the page flow: a page that is granted a
+            // permission while headed is denied it while headless, because headless has no prompt to
+            // answer. Granting the requested permissions on the dedicated context makes both modes
+            // behave the same way instead of branching in the caller.
+            if (permissions is { Count: > 0 })
+                await Guard(async () =>
+                {
+                    await browserContext.GrantPermissionsAsync([.. permissions]);
+                    return true;
+                });
             context.ThrowIfCancellationRequested();
             var id = Guid.NewGuid().ToString("N");
             context.Runtime.Browsers[id] = new(playwright, browser, browserContext, true);
@@ -215,6 +250,18 @@ internal sealed class AutoUIBrowserProvider(AutoUIRuntime runtime) : IAutoUIProv
                 if (target.Page is not null) await target.Page.BringToFrontAsync();
                 var window = await NativeIdentity(target.Connection, context);
                 AutoUINativeWindow.Show(window);
+            }
+            finally { context.Runtime.InputGate.Release(); }
+            return true;
+        }
+        // An in-tab operation only has to make its page active inside the browser; activating the
+        // native window is an out-of-tab operation and would steal the operator's focus.
+        if (action == UiAction.ShowTab)
+        {
+            await context.Runtime.InputGate.WaitAsync(context.Cancellation);
+            try
+            {
+                if (target.Page is not null) await target.Page.BringToFrontAsync();
             }
             finally { context.Runtime.InputGate.Release(); }
             return true;
@@ -354,6 +401,11 @@ internal sealed class AutoUIBrowserProvider(AutoUIRuntime runtime) : IAutoUIProv
             ? Task.CompletedTask
             : Task.Run(async () =>
             {
+                // This pump lives as long as the tab, while the subscribe operation that created it
+                // ends after its own timeout. Without clearing the captured context every callback
+                // would nest its browser operations in an almost-expired budget; a block dispatched
+                // minutes after the subscription then fails in milliseconds with a timeout.
+                context.Runtime.CurrentOperation = null;
                 await foreach (var response in responses.Reader.ReadAllAsync())
                 {
                     string? text = null;

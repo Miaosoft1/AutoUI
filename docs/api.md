@@ -69,7 +69,7 @@ operation 首次 await/`AsTask()` 才执行，同一实例只执行一次。Retr
 受控浏览器能力位于 `AutoUIBrowserControl`：
 
 - `EvaluateAsync<T>` 在指定页面上下文执行调用方提供的脚本，并传播取消。
-- `SubscribeNetwork` 按指定页面监听请求、响应和 WebSocket 帧；订阅可释放且不暴露业务 URL。
+- `SubscribeNetwork` 按指定页面监听请求、响应和 WebSocket 帧；订阅可释放且不暴露业务 URL。回调运行在独立的长生命周期泵上，不继承订阅操作的超时预算；从回调发起的浏览器操作使用自己的完整超时。
 - `SendRequest` 使用浏览器关联的 API request context 发送受控 HTTP(S) 请求，只接受明确方法和 JSON/form 输入。
 
 公共 API 不包含平台拉黑规则、Cookie 自动读取、请求头持久化或账号字段。监听和请求方必须限制 URL、目标用户和作用域，且不得重试已发送但未确认的写入请求。

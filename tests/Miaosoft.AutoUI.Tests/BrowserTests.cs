@@ -217,6 +217,90 @@ public sealed class BrowserTests
     }
 
     [TestMethod]
+    public async Task NetworkCallbackDoesNotInheritTheSubscribeOperationBudget()
+    {
+        await using var runtime = new AutoUIRuntime { Options = new(0, 1, 10000) };
+        await using var browser = await AutoUIBrowser.Launch(runtime: runtime, headless: true);
+        Assert.IsNotNull(browser);
+        var page = await browser.Open("about:blank");
+        Assert.IsNotNull(page);
+        var native = NativePage(runtime, page);
+
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        var server = Task.Run(async () =>
+        {
+            try
+            {
+                // The page load may also request a favicon; keep serving until the fetch under test
+                // has been answered.
+                for (var index = 0; index < 8; index++)
+                {
+                    using var client = await listener.AcceptTcpClientAsync();
+                    await using var stream = client.GetStream();
+                    using var reader = new StreamReader(
+                        stream, Encoding.ASCII, leaveOpen: true);
+                    var request = await reader.ReadLineAsync() ?? "";
+                    var isPage = request.Contains("/page", StringComparison.Ordinal);
+                    var body = Encoding.ASCII.GetBytes(isPage ? "<html>fixture</html>" : "OK");
+                    var headers = Encoding.ASCII.GetBytes(
+                        "HTTP/1.1 200 OK\r\n" +
+                        (isPage ? "Content-Type: text/html\r\n" : "Content-Type: text/plain\r\n") +
+                        "Access-Control-Allow-Origin: *\r\n" +
+                        $"Content-Length: {body.Length}\r\n" +
+                        "Connection: close\r\n\r\n");
+                    await stream.WriteAsync(headers);
+                    await stream.WriteAsync(body);
+                    if (request.Contains("/after", StringComparison.Ordinal))
+                        return;
+                }
+            }
+            catch (Exception error) when (
+                error is ObjectDisposedException or SocketException)
+            {
+            }
+        });
+
+        await page.NavigateTo($"http://127.0.0.1:{port}/page");
+
+        // The subscription operation gets a short budget, but the pump stays alive. Its callback must
+        // not nest the later fetch in the already-expired subscribe budget.
+        runtime.Options = new(0, 1, 1000);
+        var fetched = new TaskCompletionSource<AutoUIBrowserFetchResult?>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var subscription = await page.SubscribeNetwork(
+            _ => { },
+            response =>
+            {
+                if (!response.Url.Contains("/trigger", StringComparison.Ordinal))
+                    return;
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        fetched.TrySetResult(await page.SendRequest(
+                            new($"http://127.0.0.1:{port}/after", "GET")));
+                    }
+                    catch (Exception error)
+                    {
+                        fetched.TrySetException(error);
+                    }
+                });
+            });
+        Assert.IsNotNull(subscription);
+
+        await Task.Delay(1300);
+        // An image request is not subject to CORS, so the trigger is observed from about:blank.
+        await native.EvaluateAsync(
+            "(url) => { const image = new Image(); image.src = url; }",
+            $"http://127.0.0.1:{port}/trigger");
+        var result = await fetched.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.AreEqual(200, result?.Status);
+        await server.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [TestMethod]
     public async Task BrowserFetchRejectsInvalidInput()
     {
         await using var runtime = new AutoUIRuntime { Options = new(0, 1, 10000) };

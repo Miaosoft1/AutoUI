@@ -9,10 +9,19 @@ public sealed class AutoUIBrowser : AutoUIControl, IAsyncDisposable
 {
     internal string ConnectionId { get; }
     internal AutoUIBrowser(AutoUIRuntime runtime, string id) : base(runtime, AutoUISelector.Web("session", id), null, "browser") => ConnectionId = id;
-    public static AutoUIOperation<AutoUIBrowser?> Launch(BrowserKind kind = BrowserKind.Auto, AutoUIRuntime? runtime = null, bool headless = false)
+    /// <summary>
+    /// Launches a dedicated browser and context. Permissions are granted on that context before any tab
+    /// is opened, so a page behaves the same whether the browser is headed or headless.
+    /// </summary>
+    public static AutoUIOperation<AutoUIBrowser?> Launch(
+        BrowserKind kind = BrowserKind.Auto,
+        AutoUIRuntime? runtime = null,
+        bool headless = false,
+        IReadOnlyList<string>? permissions = null)
     {
         runtime ??= AutoUIRuntime.Default;
-        return new(runtime, "Launch", "browser", context => AutoUIBrowserProvider.Launch(kind, headless, context), null);
+        return new(runtime, "Launch", "browser",
+            context => AutoUIBrowserProvider.Launch(kind, headless, context, permissions), null);
     }
     public static AutoUIOperation<AutoUIBrowser?> Connect(string endpoint, AutoUIRuntime? runtime = null)
     {
@@ -52,6 +61,17 @@ public sealed class AutoUIBrowser : AutoUIControl, IAsyncDisposable
 public sealed class AutoUIBrowserControl : AutoUIControl
 {
     internal AutoUIBrowserControl(AutoUIRuntime runtime, string pageId) : base(runtime, AutoUISelector.Web("page", pageId), null, "browser-page") { }
+    /// <summary>
+    /// Brings this tab to the front inside the browser without showing or activating the native window.
+    /// Use it for page-only work; use ShowIfNotShowing only when the operation needs the window itself.
+    /// </summary>
+    public AutoUIOperation<bool> ShowTab() => New("ShowTab", async context =>
+    {
+        var node = await Runtime.Resolve(this, context);
+        context.MarkActionDispatched();
+        await Runtime.Provider(node.Provider).Act(node, UiAction.ShowTab, null, context);
+        return true;
+    }, false);
     public AutoUIOperation<T?> EvaluateAsync<T>(string expression, object? arg = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(expression);
