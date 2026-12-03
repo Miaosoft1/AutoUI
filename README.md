@@ -37,6 +37,18 @@ Sample 打开本地 `data:` 页面并点击固定按钮，随后启动一个新 
 
 `AutoUISchedule.Parse` 解析一次性 `--at`/`--delay`；`AutoUISchedule.ParseWindow` 解析 `--ending`/`--duration` 窗口；`AutoUISchedule.ParseStart` 解析开始时间，带日期的值按绝对时间，只有本地时刻（`HH:mm` 或 `HH:mm:ss`）时取该时刻的下一次出现——今日尚未到用今日，否则用明日。
 
+## OBS WebSocket
+
+`Miaosoft.AutoUI.Obs` 提供不含任何业务场景或账号的 obs-websocket v5 客户端：
+
+- Hello/Identify 鉴权、requestId 关联、RPC 状态和事件回调。
+- 输入/场景/场景项查询、媒体状态与播放控制、创建/删除输入与场景项、设置与变换。
+- 音频监听/静音、场景项可见性、虚拟摄像头状态与开关。
+- 正常写请求以 `requestStatus.result=true` 为成功；连接中断后已发送、未响应的操作返回 `Unknown`，不会自动重发。
+- `MONITOR_ONLY` 不接受写入；OBS 33 会将该值静默改成 `MONITOR_AND_OUTPUT`。
+
+公共库不读取 OBS 原生配置、不知道密码文件位置，也不包含直播流程、场景名称或素材路径。
+
 ## attach 与 selector
 
 ```csharp

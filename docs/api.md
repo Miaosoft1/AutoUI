@@ -54,6 +54,32 @@ operation 首次 await/`AsTask()` 才执行，同一实例只执行一次。Retr
 
 预期交互失败返回 `null`/`false`/`unknown` 并发出 `AutoUIDiagnostic`。非法参数、非法 selector 和取消仍分别抛出异常。
 
+`AutoUIRetryExecutor` 是 UI operation 与其他 transport 可复用的统一重试原语。它支持 None、Step、Flow，fixed/linear/exponential delay、deadline/cancellation 和显式 `Succeeded / Retryable / Failed / Unknown / Cancelled / NotDispatched`。`ActionDispatched=true` 的 Retryable 不再重试。
+
+## OBS WebSocket
+
+`ObsWebSocketClient` 使用内置 `ClientWebSocket` 实现 obs-websocket v5，不需要额外 NuGet：
+
+```csharp
+await using var obs = new ObsWebSocketClient(
+    new ObsWebSocketConnectionOptions(
+        new Uri("ws://127.0.0.1:4455"),
+        password));
+
+await obs.ConnectAsync(cancellation);
+ObsVersion version = await obs.GetVersionAsync(cancellation);
+IReadOnlyList<ObsSceneItem> items =
+    await obs.GetSceneItemListAsync("Scene", cancellation);
+await obs.SetSceneItemEnabledAsync("Scene", items[0].SceneItemId, true, cancellation);
+```
+
+- `CreateAuthentication` 实现标准 `base64(sha256(base64(sha256(password+salt))+challenge))`。
+- 一个 receive loop 关联 requestId，一个序列化 send path 避免并发帧交错；事件在独立 channel 泵中回调。
+- API 覆盖输入查询/创建/删除/设置、场景和场景项查询/增删、可见性/变换、媒体状态/播放/暂停/停止、音频监听/静音和虚拟摄像头。
+- `requestStatus.result=true` 是写请求成功证明；正常路径不追加 GET。`result=false` 是明确失败。发送后断线/超时抛出 `ObsOperationUnknownException`，调用方只允许只读 reconcile，不得自动重发。
+- 密码、salt、challenge、auth 不进入连接/错误的 `ToString()`。
+- `ObsAudioMonitorType.MonitorOnly` 只能反映查询结果，不可写入。
+
 ## 输入与焦点
 
 所有真实输入、截图和 OCR 前必须由调用方显式执行 `ShowIfNotShowing()`/`Show()`。provider 不隐式抢占前台。

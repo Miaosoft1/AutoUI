@@ -2,14 +2,26 @@ using System.Runtime.CompilerServices;
 
 namespace Miaosoft.AutoUI;
 
-public sealed record AutoUIRetryOptions(int Times = 3, int IntervalMs = 3000, int TimeoutMs = 30000)
+public sealed record AutoUIRetryOptions(
+    int Times = 3,
+    int IntervalMs = 3000,
+    int TimeoutMs = 30000,
+    AutoUIRetryDelayKind DelayKind = AutoUIRetryDelayKind.Fixed,
+    int MaximumDelayMs = 30000)
 {
     public AutoUIRetryOptions Validate()
     {
-        if (Times < 0 || IntervalMs < 0 || TimeoutMs <= 0)
+        if (Times < 0 || IntervalMs < 0 || TimeoutMs <= 0 || MaximumDelayMs < 0)
             throw new ArgumentOutOfRangeException(nameof(AutoUIRetryOptions), "Retry count/interval must be nonnegative and timeout positive.");
         return this;
     }
+
+    internal AutoUIRetryPolicy ToPolicy() => new(
+        Times == 0 ? AutoUIRetryScope.None : AutoUIRetryScope.Step,
+        Times,
+        TimeSpan.FromMilliseconds(IntervalMs),
+        DelayKind,
+        TimeSpan.FromMilliseconds(MaximumDelayMs));
 }
 
 public enum FailureKind { Missing, Ambiguous, Unsupported, NotForeground, Unavailable, Failed, Timeout }
@@ -109,20 +121,40 @@ public sealed class AutoUIOperation<T>
         var attempt = 1;
         try
         {
-            for (;; attempt++)
+            var execution = await AutoUIRetryExecutor.ExecuteAsync<T>(
+                async (number, retryCancellation) =>
+                {
+                    attempt = number;
+                    retryCancellation.ThrowIfCancellationRequested();
+                    try
+                    {
+                        var result = await _execute(context).ConfigureAwait(false);
+                        retryCancellation.ThrowIfCancellationRequested();
+                        return AutoUIRetryAttemptResult<T>.Success(result);
+                    }
+                    catch (AutoUIFailure error) when (
+                        error.Kind == FailureKind.Missing && !context.Dispatch.Started)
+                    {
+                        return AutoUIRetryAttemptResult<T>.Retry(
+                            error.Message, context.Dispatch.Started);
+                    }
+                    catch (AutoUIFailure error)
+                    {
+                        return AutoUIRetryAttemptResult<T>.Failure(
+                            error, context.Dispatch.Started);
+                    }
+                },
+                _options.ToPolicy(),
+                _runtime.Clock,
+                cancellation: linked.Token).ConfigureAwait(false);
+            if (execution.Disposition == AutoUIRetryDisposition.Succeeded)
             {
-                linked.Token.ThrowIfCancellationRequested();
-                try
-                {
-                    var result = await _execute(context).ConfigureAwait(false);
-                    linked.Token.ThrowIfCancellationRequested();
-                    return result;
-                }
-                catch (AutoUIFailure error) when (error.Kind == FailureKind.Missing && !context.Dispatch.Started && attempt <= _options.Times)
-                {
-                    await Task.Delay(TimeSpan.FromMilliseconds(_options.IntervalMs), _runtime.Clock, linked.Token).ConfigureAwait(false);
-                }
+                return execution.Value!;
             }
+            if (execution.Error is AutoUIFailure failure)
+                throw failure;
+            throw new AutoUIFailure(FailureKind.Missing,
+                execution.Error?.Message ?? "Target was not found.");
         }
         catch (OperationCanceledException) when (timeout.IsCancellationRequested &&
             !_cancellation.IsCancellationRequested && !_runtime.Cancellation.IsCancellationRequested)
