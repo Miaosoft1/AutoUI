@@ -1,0 +1,43 @@
+<Project>
+  <Target Name="CopyMiaosoftAutoUIPlaywrightFiles" AfterTargets="ResolveAssemblyReferences">
+    <ItemGroup>
+      <_MiaosoftAutoUIPlaywrightAssembly Include="@(ReferenceCopyLocalPaths)"
+                                          Condition="'%(Filename)%(Extension)' == 'Microsoft.Playwright.dll'" />
+    </ItemGroup>
+    <PropertyGroup>
+      <_MiaosoftAutoUIPlaywrightPackageRoot>$([System.IO.Path]::GetFullPath('$([System.IO.Path]::GetDirectoryName('%(_MiaosoftAutoUIPlaywrightAssembly.FullPath)'))\..\..'))</_MiaosoftAutoUIPlaywrightPackageRoot>
+    </PropertyGroup>
+    <ItemGroup>
+      <_MiaosoftAutoUIPlaywrightNode Include="$(_MiaosoftAutoUIPlaywrightPackageRoot)\.playwright\node\win32_x64\node.exe" />
+      <_MiaosoftAutoUIPlaywrightLicense Include="$(_MiaosoftAutoUIPlaywrightPackageRoot)\.playwright\node\LICENSE" />
+      <_MiaosoftAutoUIPlaywrightPackage Include="$(_MiaosoftAutoUIPlaywrightPackageRoot)\.playwright\package\**" />
+    </ItemGroup>
+    <Copy
+      SourceFiles="@(_MiaosoftAutoUIPlaywrightNode)"
+      DestinationFiles="$(OutputPath).playwright\node\win32_x64\node.exe"
+      SkipUnchangedFiles="true" />
+    <Copy
+      SourceFiles="@(_MiaosoftAutoUIPlaywrightLicense)"
+      DestinationFiles="$(OutputPath).playwright\node\LICENSE"
+      SkipUnchangedFiles="true" />
+    <Copy
+      SourceFiles="@(_MiaosoftAutoUIPlaywrightPackage)"
+      DestinationFiles="@(_MiaosoftAutoUIPlaywrightPackage->'$(OutputPath).playwright\package\%(RecursiveDir)%(Filename)%(Extension)')"
+      SkipUnchangedFiles="true" />
+    <Copy
+      Condition="'$(PublishDir)' != ''"
+      SourceFiles="@(_MiaosoftAutoUIPlaywrightNode)"
+      DestinationFiles="$(PublishDir).playwright\node\win32_x64\node.exe"
+      SkipUnchangedFiles="true" />
+    <Copy
+      Condition="'$(PublishDir)' != ''"
+      SourceFiles="@(_MiaosoftAutoUIPlaywrightLicense)"
+      DestinationFiles="$(PublishDir).playwright\node\LICENSE"
+      SkipUnchangedFiles="true" />
+    <Copy
+      Condition="'$(PublishDir)' != ''"
+      SourceFiles="@(_MiaosoftAutoUIPlaywrightPackage)"
+      DestinationFiles="@(_MiaosoftAutoUIPlaywrightPackage->'$(PublishDir).playwright\package\%(RecursiveDir)%(Filename)%(Extension)')"
+      SkipUnchangedFiles="true" />
+  </Target>
+</Project>

@@ -19,6 +19,7 @@
 - 已安装 Edge 或 Chrome；库不会下载浏览器。
 - OCR 功能需要 Windows OCR 语言包。
 - 发出真实输入的宿主必须声明 PerMonitorV2 DPI 感知。
+- Playwright 默认只随发布复制 Windows x64 Node 驱动；其他平台不受支持。
 
 ## Sample
 
