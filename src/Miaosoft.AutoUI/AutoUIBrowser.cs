@@ -11,7 +11,9 @@ public sealed class AutoUIBrowser : AutoUIControl, IAsyncDisposable
     internal AutoUIBrowser(AutoUIRuntime runtime, string id) : base(runtime, AutoUISelector.Web("session", id), null, "browser") => ConnectionId = id;
     /// <summary>
     /// Launches a dedicated browser and context. Permissions are granted on that context before any tab
-    /// is opened, so a page behaves the same whether the browser is headed or headless.
+    /// is opened, so a page behaves the same whether the browser is headed or headless. A permission
+    /// that must not shape the page the operator authorizes on belongs in
+    /// <see cref="GrantPermissions"/> instead, which applies it after that page has done its job.
     /// </summary>
     public static AutoUIOperation<AutoUIBrowser?> Launch(
         BrowserKind kind = BrowserKind.Auto,
@@ -22,6 +24,29 @@ public sealed class AutoUIBrowser : AutoUIControl, IAsyncDisposable
         runtime ??= AutoUIRuntime.Default;
         return new(runtime, "Launch", "browser",
             context => AutoUIBrowserProvider.Launch(kind, headless, context, permissions), null);
+    }
+    /// <summary>
+    /// Grants permissions on this session's context after launch. A document keeps the permission state
+    /// it loaded with, so the caller navigates the tab again when the page has to see the new grant;
+    /// the dedicated context is the only one affected.
+    /// </summary>
+    public AutoUIOperation GrantPermissions(IReadOnlyList<string> permissions)
+    {
+        ArgumentNullException.ThrowIfNull(permissions);
+        if (permissions.Count == 0)
+            throw new ArgumentException("At least one permission is required.", nameof(permissions));
+        return new(New<bool>("GrantPermissions", async context =>
+        {
+            var connection = AutoUIBrowserProvider.Connection(Runtime, ConnectionId);
+            context.MarkActionDispatched();
+            await AutoUIBrowserProvider.Guard(async () =>
+            {
+                await connection.Context.GrantPermissionsAsync([.. permissions]);
+                return true;
+            });
+            context.ThrowIfCancellationRequested();
+            return true;
+        }, false));
     }
     public static AutoUIOperation<AutoUIBrowser?> Connect(string endpoint, AutoUIRuntime? runtime = null)
     {

@@ -52,6 +52,53 @@ public sealed class BrowserTests
     }
 
     [TestMethod]
+    public async Task GrantPermissionsAfterLaunchAppliesToTheNextDocument()
+    {
+        await using var runtime = new AutoUIRuntime { Options = new(0, 1, 10000) };
+        await using var browser = await AutoUIBrowser.Launch(runtime: runtime, headless: true);
+        Assert.IsNotNull(browser, "Edge or Chrome must be installed for browser tests.");
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        using var stop = new CancellationTokenSource();
+        var server = Task.Run(async () =>
+        {
+            try
+            {
+                while (!stop.IsCancellationRequested)
+                {
+                    using var client = await listener.AcceptTcpClientAsync(stop.Token);
+                    await using var stream = client.GetStream();
+                    var request = new byte[8192];
+                    var read = await stream.ReadAsync(request, stop.Token);
+                    var body = Encoding.UTF8.GetBytes("<!doctype html><title>permission fixture</title>");
+                    var headers = Encoding.ASCII.GetBytes(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n" +
+                        $"Content-Length: {body.Length}\r\nConnection: close\r\n\r\n");
+                    await stream.WriteAsync(headers, stop.Token);
+                    await stream.WriteAsync(body, stop.Token);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+            }
+        });
+        var page = await browser.Open($"http://127.0.0.1:{port}/");
+        Assert.IsNotNull(page);
+        var native = NativePage(runtime, page);
+        const string Query = "navigator.permissions.query({name:'geolocation'}).then(r => r.state)";
+        Assert.AreNotEqual("granted", await native.EvaluateAsync<string>(Query));
+        await browser.GrantPermissions(["geolocation"]);
+        // The grant belongs to the context; the document that loads after it is the one that sees it,
+        // which is why a caller grants and then navigates instead of expecting the open page to change.
+        await page.NavigateTo($"http://127.0.0.1:{port}/");
+        Assert.AreEqual("granted", await native.EvaluateAsync<string>(Query));
+        stop.Cancel();
+        listener.Stop();
+        await server.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [TestMethod]
     public async Task AmbiguousAndMalformedSelectorsNeverClickArbitraryElement()
     {
         await using var runtime = new AutoUIRuntime { Options = new(0, 1, 3000) };

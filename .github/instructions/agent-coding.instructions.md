@@ -34,6 +34,7 @@ applyTo: '**/*'
 
 - 使用 `AutoUIOperation<T>` / `AutoUIOperation` 的惰性 awaitable 契约，同一实例只执行一次。
 - Retry 仅覆盖未找到目标，不重放已发出点击、输入、打开页面、授权或提交。
+- target retry 与完整业务意图的 scoped recovery 严格分层：前者不能获得已派发后的重放能力；后者允许未派发且 checkpoint 仍有效时从 Resolve 重跑，checkpoint 失效或已派发时必须先唯一恢复并验证；`Unknown` 不授权 dispatch。先读 [重试与恢复原理](../../docs/retry-recovery.md)。
 - 复用单次 timeout、interval、取消和嵌套 operation 预算。
 - 所有真实输入、OCR 和截图由调用方显式 `ShowIfNotShowing()`；provider 不隐式抢前台。
 - 真实输入前验证正确交互式桌面、DPI、窗口身份、几何、可见区域和焦点。

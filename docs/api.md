@@ -56,6 +56,46 @@ operation 首次 await/`AsTask()` 才执行，同一实例只执行一次。Retr
 
 `AutoUIRetryExecutor` 是 UI operation 与其他 transport 可复用的统一重试原语。它支持 None、Step、Flow，fixed/linear/exponential delay、deadline/cancellation 和显式 `Succeeded / Retryable / Failed / Unknown / Cancelled / NotDispatched`。`ActionDispatched=true` 的 Retryable 不再重试。
 
+## scoped retry / recovery
+
+`AutoUIScopedRetryExecutor` 是完整业务意图的独立执行层，不改变 `AutoUIOperation` 或 `AutoUIRetryExecutor` 的一次派发语义。
+
+```csharp
+var scope = new AutoUIScopedRetryScope<bool>(
+    "complete-intent",
+    AutoUIRetryScopeKind.Bundled,
+    new("ready", VerifyCheckpointAsync),
+    ObserveSuccessAsync,
+    ExecuteWholeScopeAsync,
+    [
+        new("reset-to-ready", MatchesFailure, RecoverToCheckpointAsync)
+    ],
+    AutomaticRetry: true);
+
+var result = await AutoUIScopedRetryExecutor.ExecuteAsync(
+    scope,
+    new AutoUIScopedRetryWindow(
+        TimeSpan.FromSeconds(20),
+        BusinessDeadline: businessDeadline,
+        MaximumDispatches: 2,
+        VerificationTimeout: TimeSpan.FromSeconds(2),
+        MinimumDelay: TimeSpan.FromMilliseconds(100),
+        MaximumDelay: TimeSpan.FromSeconds(1)),
+    clock,
+    cancellation);
+```
+
+- `AutoUIRetryScopeKind` 区分 `SingleStep` 和 `Bundled`；跨边界动作由上层组合独立 scope。
+- `AutoUIScopedRetryCheckpoint` 提供名称和验证委托。recovery route 返回 `Recovered` 后仍必须通过该验证。
+- `AutoUIScopedRetryRoute` 的匹配必须唯一：需要恢复时 0 条返回 `RecoveryUnavailable`，多条返回 `RecoveryAmbiguous`。未派发且 checkpoint 仍验证成功时，不需要 route，可退避后从 Resolve 重跑完整 scope。
+- `AutoUIScopedRetryAttemptResult<T>` 显式表达 `Retry / Recover / Unknown / Failed`、派发和 postcondition 证据。
+- 已派发 attempt 只有 `PostconditionNotReached=true`，并且 recovery 后 checkpoint 已验证，才允许完整重放。
+- `AutoUIScopedRetryContext.MarkActionDispatched()` 必须在副作用前调用，整个 scope 与 recovery 共用 dispatch budget。
+- `Error` 保留首次业务异常；recovery/verification 失败保存在 `RecoveryDiagnostics`。
+- total/business deadline 取较早者；verify、delay 和 recovery 均使用同一 window、`TimeProvider` 与取消令牌。
+
+机制、状态机和扩展方式见 [重试与恢复原理](retry-recovery.md)。
+
 ## OBS WebSocket
 
 `ObsWebSocketClient` 使用内置 `ClientWebSocket` 实现 obs-websocket v5，不需要额外 NuGet：
@@ -89,6 +129,8 @@ await obs.SetSceneItemEnabledAsync("Scene", items[0].SceneItemId, true, cancella
 ## 浏览器
 
 `AutoUIBrowser.Launch` 管理专用浏览器，`Connect` 连接用户明确提供的 CDP endpoint。专用连接关闭自有浏览器；CDP 连接只断开，不关闭外部页面。
+
+`Launch` 的 `permissions` 在第一个标签打开前授予整个 context。`AutoUIBrowser.GrantPermissions` 在会话启动后补授权限：文档保留加载时的权限状态，所以调用方在补授后重新导航，让后续页面看到新授权。需要“登录页看不到、登录后才能用”的能力（例如本地服务访问）用后者，不要因为浏览器模式不同而让页面长期缺少权限。
 
 `Open` 创建页面，`NavigateTo` 导航已有页面，导航后不会因失败创建第二个标签。DOM 查找必须显式限定 page/frame/element。
 

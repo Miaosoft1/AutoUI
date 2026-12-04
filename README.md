@@ -69,6 +69,18 @@ attach 按顺序尝试候选，只在未找到时继续。歧义不会静默选�
 
 下游业务必须显式提供搜索字段、URL 和后置检查。公开库没有应用 ID、页面 ID、Catalog 或 selector override。
 
+## target retry 与 scoped recovery
+
+`AutoUIOperation` / `AutoUIRetryExecutor` 只重试明确未派发的目标解析；已经发出的 click、input、navigation 或 submit 不会因后置检查失败而盲目重放。
+
+完整业务意图使用独立的 `AutoUIScopedRetryExecutor`。scope 可以是 `SingleStep` 或 `Bundled`。未派发且 checkpoint 仍有效时，可以退避后重新 Resolve 整个 scope 而无需 recovery route；checkpoint 失效或已派发时，只有唯一匹配 route 恢复并验证 checkpoint 后才允许完整重放。它与 target retry 不共享执行语义，并使用同一个 total/business deadline、dispatch budget、verify timeout、bounded backoff、`TimeProvider` 和取消令牌。`Unknown` 只能观察或恢复，不能授权再次派发。
+
+详见 [重试与恢复原理](docs/retry-recovery.md)。
+
+## 浏览器会话与权限
+
+`AutoUIBrowser.Launch` 打开专用浏览器，`permissions` 在第一个标签打开前授予整个 context。`AutoUIBrowser.GrantPermissions` 在会话启动后补授权限；调用方随后重新导航，让新文档看到授权。登录页和登录后页面需要不同权限时这样做，不要按浏览器模式让页面长期缺少能力。
+
 ## 浏览器网络订阅
 
 `AutoUIBrowserControl.SubscribeNetwork` 默认只返回请求/响应元数据。请求体、响应正文和请求头均为 opt-in；可在读取正文前通过 URL filter 限定范围，并用 header allowlist 限制敏感字段。订阅在释放时等待已排队响应读取结束。
