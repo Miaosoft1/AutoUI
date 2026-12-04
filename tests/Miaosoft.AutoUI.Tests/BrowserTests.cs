@@ -190,22 +190,30 @@ public sealed class BrowserTests
         var port = ((IPEndPoint)listener.LocalEndpoint).Port;
         var server = Task.Run(async () =>
         {
-            using var client = await listener.AcceptTcpClientAsync();
-            await using var stream = client.GetStream();
-            var request = new byte[8192];
-            var read = await stream.ReadAsync(request);
-            var body = Encoding.UTF8.GetBytes("""{"ok":true}""");
-            var headers = Encoding.ASCII.GetBytes(
-                "HTTP/1.1 200 OK\r\n" +
-                "Content-Type: application/json\r\n" +
-                "Access-Control-Allow-Origin: *\r\n" +
-                $"Content-Length: {body.Length}\r\n" +
-                "Connection: close\r\n\r\n");
-            await stream.WriteAsync(headers);
-            await stream.WriteAsync(body);
-            Assert.IsGreaterThan(read, 0);
+            for (var index = 0; index < 8; index++)
+            {
+                using var client = await listener.AcceptTcpClientAsync();
+                await using var stream = client.GetStream();
+                var requestLine = await ReadRequestLineAsync(stream);
+                var isFixture = requestLine.StartsWith("GET /fixture ", StringComparison.Ordinal);
+                var body = isFixture
+                    ? Encoding.UTF8.GetBytes("""{"ok":true}""")
+                    : Encoding.ASCII.GetBytes("<!doctype html><title>fixture</title>");
+                var contentType = isFixture ? "application/json" : "text/html";
+                var headers = Encoding.ASCII.GetBytes(
+                    "HTTP/1.1 200 OK\r\n" +
+                    $"Content-Type: {contentType}\r\n" +
+                    $"Content-Length: {body.Length}\r\n" +
+                    "Connection: close\r\n\r\n");
+                await stream.WriteAsync(headers);
+                await stream.WriteAsync(body);
+                if (isFixture)
+                    return;
+            }
+            Assert.Fail("The fixture request was not received.");
         });
 
+        await page.NavigateTo($"http://127.0.0.1:{port}/page");
         var requests = new System.Collections.Concurrent.ConcurrentQueue<AutoUIBrowserRequestEvent>();
         var responses = new System.Collections.Concurrent.ConcurrentQueue<AutoUIBrowserResponseEvent>();
         await using var subscription = await page.SubscribeNetwork(
@@ -245,13 +253,13 @@ public sealed class BrowserTests
         {
             using var client = await listener.AcceptTcpClientAsync();
             await using var stream = client.GetStream();
-            var buffer = new byte[1];
-            await stream.ReadExactlyAsync(buffer);
+            var requestLine = await ReadRequestLineAsync(stream);
             var content = Encoding.ASCII.GetBytes("OK");
             var headers = Encoding.ASCII.GetBytes(
                 "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: close\r\n\r\n");
             await stream.WriteAsync(headers);
             await stream.WriteAsync(content);
+            Assert.AreEqual("GET /fixture HTTP/1.1", requestLine);
         });
 
         var result = await page.SendRequest(
@@ -357,6 +365,16 @@ public sealed class BrowserTests
         Assert.IsNotNull(page);
         var invalidRequest = new AutoUIBrowserFetchRequest("not-a-url", "POST", "{");
         Assert.ThrowsExactly<ArgumentException>(() => invalidRequest.Validate());
+    }
+
+    private static async Task<string> ReadRequestLineAsync(NetworkStream stream)
+    {
+        using var reader = new StreamReader(stream, Encoding.ASCII, leaveOpen: true);
+        var requestLine = await reader.ReadLineAsync() ?? "";
+        while (!string.IsNullOrEmpty(await reader.ReadLineAsync()))
+        {
+        }
+        return requestLine;
     }
 
     [TestMethod]
