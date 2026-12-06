@@ -166,6 +166,27 @@ public sealed class ObsWebSocketProtocolTests
     }
 
     [TestMethod]
+    public async Task AMediaStatusWithoutAFileReadsNullInsteadOfThrowing()
+    {
+        // Right after a media source has been pointed at another file OBS has not opened it yet and
+        // reports mediaCursor/mediaDuration as null. Reading them as numbers threw and aborted the
+        // step that had just switched the file (measured 2026-12-04 in the broadcast flow).
+        await using var server = await ManualObsServer.StartAsync(mediaWithoutFile: true);
+        await using var client = new ObsWebSocketClient(
+            new ObsWebSocketConnectionOptions(server.Endpoint));
+        await client.ConnectAsync();
+
+        var media = await client.GetMediaInputStatusAsync("media");
+
+        Assert.AreEqual(ObsMediaState.Stopped, media.MediaState);
+        Assert.IsNull(media.MediaCursor);
+        Assert.IsNull(media.MediaDuration);
+
+        await client.DisposeAsync();
+        await server.WaitAsync();
+    }
+
+    [TestMethod]
     public async Task AuthenticationChallengeIsAnsweredInIdentify()
     {
         await using var server = await ManualObsServer.StartAsync(
@@ -197,6 +218,7 @@ internal sealed class ManualObsServer : IAsyncDisposable
     private readonly string? _failRequestType;
     private readonly bool _sendEvent;
     private readonly bool _requireAuthentication;
+    private readonly bool _mediaWithoutFile;
     private readonly Task _loop;
     private TcpClient? _client;
 
@@ -204,7 +226,8 @@ internal sealed class ManualObsServer : IAsyncDisposable
         TcpListener listener,
         string? failRequestType,
         bool sendEvent,
-        bool requireAuthentication)
+        bool requireAuthentication,
+        bool mediaWithoutFile)
     {
         _listener = listener;
         _endpoint = new Uri(
@@ -212,6 +235,7 @@ internal sealed class ManualObsServer : IAsyncDisposable
         _failRequestType = failRequestType;
         _sendEvent = sendEvent;
         _requireAuthentication = requireAuthentication;
+        _mediaWithoutFile = mediaWithoutFile;
         _loop = RunAsync();
     }
 
@@ -222,12 +246,13 @@ internal sealed class ManualObsServer : IAsyncDisposable
     public static Task<ManualObsServer> StartAsync(
         string? failRequestType = null,
         bool sendEvent = false,
-        bool requireAuthentication = false)
+        bool requireAuthentication = false,
+        bool mediaWithoutFile = false)
     {
         var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
         return Task.FromResult(new ManualObsServer(
-            listener, failRequestType, sendEvent, requireAuthentication));
+            listener, failRequestType, sendEvent, requireAuthentication, mediaWithoutFile));
     }
 
     public async Task WaitAsync() => await _loop;
@@ -388,12 +413,20 @@ internal sealed class ManualObsServer : IAsyncDisposable
                         height = 1280
                     }
                 },
-                "GetMediaInputStatus" => new
-                {
-                    mediaState = "OBS_MEDIA_STATE_PAUSED",
-                    mediaCursor = 1000,
-                    mediaDuration = 5000
-                },
+                "GetMediaInputStatus" => _mediaWithoutFile
+                    ? (object)new
+                    {
+                        // A source that has not opened a file yet reports both as null.
+                        mediaState = "OBS_MEDIA_STATE_STOPPED",
+                        mediaCursor = (long?)null,
+                        mediaDuration = (long?)null
+                    }
+                    : new
+                    {
+                        mediaState = "OBS_MEDIA_STATE_PAUSED",
+                        mediaCursor = 1000,
+                        mediaDuration = 5000
+                    },
                 "GetInputAudioMonitorType" => new
                 {
                     monitorType = "OBS_MONITORING_TYPE_MONITOR_AND_OUTPUT"

@@ -59,7 +59,12 @@ internal sealed class AutoUIBrowserProvider(AutoUIRuntime runtime) : IAutoUIProv
             var reason = Regex.Replace(error.Message.Split('\n')[0], @"(?:https?|wss?)://\S+", "[url]");
             throw new AutoUIFailure(FailureKind.Failed, $"Browser operation failed: {reason}");
         }
-        catch (TimeoutException) { throw new AutoUIFailure(FailureKind.Timeout, "Browser operation timed out."); }
+        catch (TimeoutException error)
+        {
+            // The raw Playwright text names the phase that ran out (stability, hit target, navigation),
+            // which is the only way to tell a moving surface from a busy renderer in the run log.
+            throw new AutoUIFailure(FailureKind.Timeout, $"Browser operation timed out: {error.Message}");
+        }
     }
     private static string Detect(BrowserKind kind)
     {

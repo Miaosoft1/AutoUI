@@ -128,10 +128,12 @@ public sealed record ObsCreatedInput(
     string InputUuid,
     int SceneItemId);
 
+// The cursor and duration are null while OBS has not opened a file yet: switching a media source's
+// local file resets the source, and a status read in that window returns null for both.
 public sealed record ObsMediaStatus(
     ObsMediaState MediaState,
-    long MediaCursor,
-    long MediaDuration);
+    long? MediaCursor,
+    long? MediaDuration);
 
 public sealed record ObsEvent(
     string EventType,

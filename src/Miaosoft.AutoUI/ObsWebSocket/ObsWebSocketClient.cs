@@ -271,10 +271,26 @@ public sealed class ObsWebSocketClient : IAsyncDisposable
         var response = await RequestAsync(
             "GetMediaInputStatus", new { inputName }, cancellation).ConfigureAwait(false);
         return new(
-            ParseMediaState(response.GetProperty("mediaState").GetString()),
-            response.GetProperty("mediaCursor").GetInt64(),
-            response.GetProperty("mediaDuration").GetInt64());
+            ReadMediaState(response),
+            ReadNullableInt64(response, "mediaCursor"),
+            ReadNullableInt64(response, "mediaDuration"));
     }
+
+    private static ObsMediaState ReadMediaState(JsonElement response) =>
+        response.TryGetProperty("mediaState", out var state) &&
+        state.ValueKind == JsonValueKind.String
+            ? ParseMediaState(state.GetString())
+            : ObsMediaState.Unknown;
+
+    // obs-websocket reports the cursor and duration of a source that holds no file as null, which is
+    // exactly the state right after a local file switch; reading them as numbers threw and aborted the
+    // step that had just pointed the source at its new file.
+    private static long? ReadNullableInt64(JsonElement response, string property) =>
+        response.TryGetProperty(property, out var value) &&
+        value.ValueKind == JsonValueKind.Number &&
+        value.TryGetInt64(out var number)
+            ? number
+            : null;
 
     public Task TriggerMediaInputActionAsync(
         string inputName,
