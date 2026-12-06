@@ -17,6 +17,35 @@
 
 跨系统或边界不同的动作不要放进一个万能 scope；上层按顺序组合多个独立 scope。
 
+### 多实现执行
+
+当同一业务意图存在多个可兼容实现时，使用 `ExecuteImplementationsAsync` 包装一组独立的
+`AutoUIScopedRetryScope<T>`。每个实现先在自己的 window 内完成完整重试/恢复状态机；只有该执行结果
+标记 `CanSwitchImplementation=true` 时才会进入下一个实现。这个标记仅代表已证明当前候选未完成且可安全
+尝试其他候选：未派发失败，或派发后显式证明 postcondition 未达到且恢复没有额外派发。
+
+`Unknown`、`Aborted`、取消及无法证明可切换的失败都会停止整个序列。`Unknown` 不会因为存在另一个
+实现而变成可重试。实现的名称必须唯一；所有实现的 `BusinessDeadline` 必须一致。`TotalTimeout` 是每个
+实现各自的预算，累计执行仍受共享业务 deadline 限制。调用方负责按兼容性与历史结果确定传入顺序；
+公共 executor 不解释候选含义，也不记录或排序兼容性状态。
+
+```csharp
+var implementations = new[]
+{
+    new AutoUIScopedRetryImplementation<bool>(
+        "protocol",
+        protocolScope,
+        new(TimeSpan.FromSeconds(10), BusinessDeadline: businessDeadline)),
+    new AutoUIScopedRetryImplementation<bool>(
+        "ui",
+        uiScope,
+        new(TimeSpan.FromSeconds(10), BusinessDeadline: businessDeadline))
+};
+
+var result = await AutoUIScopedRetryExecutor.ExecuteImplementationsAsync(
+    implementations, clock, cancellation);
+```
+
 ## 状态机
 
 1. 先观察最终 postcondition。已经完成时直接成功，不派发。
@@ -99,6 +128,10 @@ var execution = await AutoUIScopedRetryExecutor.ExecuteAsync(
 
 `AutoUIScopedRetryExecution<T>` 保留首次业务异常于 `Error`。route 异常、checkpoint 未验证和 route unavailable 只进入 `RecoveryDiagnostics`，不会覆盖原始异常。
 
+`AutoUIScopedRetryAttemptResult<T>.Failure` 可带 `postconditionNotReached: true`，但调用方必须有明确证据证明该
+派发未达到 postcondition；这才允许切换兼容实现。`Abort(error)` 表示不可继续尝试其他实现的终止条件，
+例如权限或账号级限制。
+
 ## Retry window
 
 一个 business intent 只有一个 window 所有者。`TotalTimeout` 与可选 `BusinessDeadline` 的较早者是最终 deadline；attempt、verify、recovery、backoff 和 replay 共用它。
@@ -135,6 +168,7 @@ var execution = await AutoUIScopedRetryExecutor.ExecuteAsync(
 - recovery 后 checkpoint 验证；
 - SingleStep/Bundled 的完整重放；
 - `Unknown` 不再派发；
+- 多实现执行先耗尽单一 scope 的重试，再按明确的安全证据切换；`Unknown` 和 `Aborted` 停止序列；
 - recovery、ambiguity、deadline 后仍保留 original error。
 
 测试不得访问生产端点执行真实副作用。

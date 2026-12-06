@@ -688,6 +688,106 @@ public sealed class RetryExecutorTests
             execution.RecoveryDiagnostics[0].Error);
     }
 
+    [TestMethod]
+    public async Task ImplementationSwitchWaitsForCurrentScopeAndRequiresSafeFailure()
+    {
+        var firstAttempts = 0;
+        var secondAttempts = 0;
+        var firstCheckpointReady = true;
+        var implementations = new[]
+        {
+            Implementation(
+                "first",
+                new AutoUIScopedRetryScope<int>(
+                    "first-scope",
+                    AutoUIRetryScopeKind.SingleStep,
+                    new("ready", _ => Task.FromResult(firstCheckpointReady)),
+                    _ => Task.FromResult(AutoUIScopedRetryObservation<int>.Incomplete()),
+                    _ =>
+                    {
+                        firstAttempts++;
+                        firstCheckpointReady = false;
+                        return Task.FromResult(
+                            AutoUIScopedRetryAttemptResult<int>.Retry(
+                                new TimeoutException("known not reached")));
+                    },
+                    AutomaticRetry: true)),
+            Implementation(
+                "second",
+                ScopedScope(_ =>
+                {
+                    secondAttempts++;
+                    return Task.FromResult(
+                        AutoUIScopedRetryAttemptResult<int>.Success(42));
+                }))
+        };
+
+        var execution = await AutoUIScopedRetryExecutor.ExecuteImplementationsAsync(
+            implementations);
+
+        Assert.AreEqual("second", execution.SuccessfulImplementation);
+        Assert.AreEqual(1, firstAttempts);
+        Assert.AreEqual(1, secondAttempts);
+        Assert.HasCount(2, execution.Implementations);
+        Assert.AreEqual(
+            AutoUIScopedRetryDisposition.RecoveryUnavailable,
+            execution.Implementations[0].Execution.Disposition);
+        Assert.IsTrue(execution.Implementations[0].Execution.CanSwitchImplementation);
+        Assert.AreEqual(AutoUIScopedRetryDisposition.Succeeded, execution.Execution.Disposition);
+    }
+
+    [TestMethod]
+    public async Task UnknownImplementationOutcomeStopsBeforeTheNextCandidate()
+    {
+        var secondAttempts = 0;
+        var execution = await AutoUIScopedRetryExecutor.ExecuteImplementationsAsync(
+        [
+            Implementation(
+                "uncertain",
+                ScopedScope(_ => Task.FromResult(
+                    AutoUIScopedRetryAttemptResult<int>.Unknown(
+                        new TimeoutException("dispatch result unknown"))))),
+            Implementation(
+                "next",
+                ScopedScope(_ =>
+                {
+                    secondAttempts++;
+                    return Task.FromResult(
+                        AutoUIScopedRetryAttemptResult<int>.Success(42));
+                }))
+        ]);
+
+        Assert.AreEqual(
+            AutoUIScopedRetryDisposition.RecoveryUnavailable,
+            execution.Execution.Disposition);
+        Assert.HasCount(1, execution.Implementations);
+        Assert.AreEqual(0, secondAttempts);
+    }
+
+    [TestMethod]
+    public async Task ExplicitlyRejectedDispatchedImplementationCanSwitch()
+    {
+        var execution = await AutoUIScopedRetryExecutor.ExecuteImplementationsAsync(
+        [
+            Implementation(
+                "rejected",
+                ScopedScope(_ => Task.FromResult(
+                    AutoUIScopedRetryAttemptResult<int>.Failure(
+                        new InvalidOperationException("explicit rejection"),
+                        actionDispatched: true,
+                        postconditionNotReached: true))),
+                automaticRetry: false),
+            Implementation(
+                "accepted",
+                ScopedScope(_ => Task.FromResult(
+                    AutoUIScopedRetryAttemptResult<int>.Success(7))))
+        ]);
+
+        Assert.AreEqual("accepted", execution.SuccessfulImplementation);
+        Assert.IsTrue(execution.Implementations[0].Execution.CanSwitchImplementation);
+        Assert.HasCount(2, execution.Implementations);
+    }
+
     private static AutoUIScopedRetryScope<int> ScopedScope(
         Func<AutoUIScopedRetryContext, Task<AutoUIScopedRetryAttemptResult<int>>> execute,
         IReadOnlyList<AutoUIScopedRetryRoute>? routes = null) =>
@@ -705,4 +805,16 @@ public sealed class RetryExecutorTests
             "reset",
             _ => true,
             _ => Task.FromResult(AutoUIScopedRetryRecoveryResult.Recovered()));
+
+    private static AutoUIScopedRetryImplementation<int> Implementation(
+        string name,
+        AutoUIScopedRetryScope<int> scope,
+        bool automaticRetry = true) =>
+        new(
+            name,
+            scope with { AutomaticRetry = automaticRetry },
+            new(
+                TimeSpan.FromSeconds(5),
+                MinimumDelay: TimeSpan.Zero,
+                MaximumDelay: TimeSpan.Zero));
 }

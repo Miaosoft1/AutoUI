@@ -25,7 +25,8 @@ public enum AutoUIScopedRetryDisposition
     RecoveryAmbiguous,
     RecoveryFailed,
     DeadlineExceeded,
-    DispatchLimitExceeded
+    DispatchLimitExceeded,
+    Aborted
 }
 
 public sealed record AutoUIScopedRetryWindow(
@@ -170,11 +171,16 @@ public sealed record AutoUIScopedRetryAttemptResult<T>(
 
     public static AutoUIScopedRetryAttemptResult<T> Failure(
         Exception error,
-        bool actionDispatched = false) =>
+        bool actionDispatched = false,
+        bool postconditionNotReached = false) =>
         new(
             AutoUIScopedRetryDisposition.Failed,
             Error: error,
-            ActionDispatched: actionDispatched);
+            ActionDispatched: actionDispatched,
+            PostconditionNotReached: postconditionNotReached);
+
+    public static AutoUIScopedRetryAttemptResult<T> Abort(Exception error) =>
+        new(AutoUIScopedRetryDisposition.Aborted, Error: error);
 }
 
 public sealed record AutoUIScopedRetryCheckpoint(
@@ -238,10 +244,137 @@ public sealed record AutoUIScopedRetryExecution<T>(
     int Dispatches,
     int Recoveries,
     TimeSpan Remaining,
-    IReadOnlyList<AutoUIRecoveryDiagnostic> RecoveryDiagnostics);
+    IReadOnlyList<AutoUIRecoveryDiagnostic> RecoveryDiagnostics,
+    bool CanSwitchImplementation = false);
+
+public sealed record AutoUIScopedRetryImplementation<T>(
+    string Name,
+    AutoUIScopedRetryScope<T> Scope,
+    AutoUIScopedRetryWindow Window);
+
+public sealed record AutoUIScopedRetryImplementationResult<T>(
+    string Name,
+    AutoUIScopedRetryExecution<T> Execution,
+    TimeSpan Elapsed);
+
+public sealed record AutoUIScopedRetryImplementationsExecution<T>(
+    string? SuccessfulImplementation,
+    AutoUIScopedRetryExecution<T> Execution,
+    IReadOnlyList<AutoUIScopedRetryImplementationResult<T>> Implementations);
 
 public static class AutoUIScopedRetryExecutor
 {
+    public static async Task<AutoUIScopedRetryImplementationsExecution<T>>
+        ExecuteImplementationsAsync<T>(
+            IReadOnlyList<AutoUIScopedRetryImplementation<T>> implementations,
+            TimeProvider? clock = null,
+            CancellationToken cancellation = default)
+    {
+        ArgumentNullException.ThrowIfNull(implementations);
+        if (implementations.Count == 0)
+            throw new ArgumentException(
+                "At least one implementation is required.",
+                nameof(implementations));
+
+        clock ??= TimeProvider.System;
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        var firstDeadline = true;
+        DateTimeOffset? businessDeadline = null;
+        foreach (var implementation in implementations)
+        {
+            ArgumentNullException.ThrowIfNull(implementation);
+            ArgumentException.ThrowIfNullOrWhiteSpace(implementation.Name);
+            ArgumentNullException.ThrowIfNull(implementation.Scope);
+            ArgumentNullException.ThrowIfNull(implementation.Window);
+            implementation.Window.Validate();
+            if (!names.Add(implementation.Name))
+                throw new ArgumentException(
+                    $"Implementation name '{implementation.Name}' is duplicated.",
+                    nameof(implementations));
+            if (firstDeadline)
+            {
+                businessDeadline = implementation.Window.BusinessDeadline;
+                firstDeadline = false;
+            }
+            else if (businessDeadline != implementation.Window.BusinessDeadline)
+                throw new ArgumentException(
+                    "All implementation windows must share the same business deadline.",
+                    nameof(implementations));
+        }
+
+        var results = new List<AutoUIScopedRetryImplementationResult<T>>(
+            implementations.Count);
+        AutoUIScopedRetryExecution<T>? lastExecution = null;
+        string? successfulImplementation = null;
+        foreach (var implementation in implementations)
+        {
+            var now = clock.GetUtcNow();
+            if (cancellation.IsCancellationRequested)
+            {
+                lastExecution = new(
+                    AutoUIScopedRetryDisposition.Cancelled,
+                    default,
+                    new OperationCanceledException(cancellation),
+                    0,
+                    0,
+                    0,
+                    businessDeadline is { } cancelledDeadline
+                        ? ClampToNonnegative(cancelledDeadline - now)
+                        : TimeSpan.Zero,
+                    []);
+                break;
+            }
+            if (businessDeadline is { } deadline && now >= deadline)
+                break;
+
+            var started = now;
+            var execution = await ExecuteAsync(
+                    implementation.Scope,
+                    implementation.Window,
+                    clock,
+                    cancellation)
+                .ConfigureAwait(false);
+            results.Add(new(
+                implementation.Name,
+                execution,
+                ClampToNonnegative(clock.GetUtcNow() - started)));
+            lastExecution = execution;
+
+            if (execution.Disposition == AutoUIScopedRetryDisposition.Succeeded)
+            {
+                successfulImplementation = implementation.Name;
+                break;
+            }
+            if (!execution.CanSwitchImplementation)
+                break;
+        }
+
+        if (lastExecution is null)
+        {
+            var now = clock.GetUtcNow();
+            lastExecution = new(
+                cancellation.IsCancellationRequested
+                    ? AutoUIScopedRetryDisposition.Cancelled
+                    : AutoUIScopedRetryDisposition.DeadlineExceeded,
+                default,
+                cancellation.IsCancellationRequested
+                    ? new OperationCanceledException(cancellation)
+                    : null,
+                0,
+                0,
+                0,
+                businessDeadline is { } deadline
+                    ? ClampToNonnegative(deadline - now)
+                    : TimeSpan.Zero,
+                []);
+        }
+
+        return new(
+            successfulImplementation,
+            lastExecution,
+            results);
+    }
+
     public static async Task<AutoUIScopedRetryExecution<T>> ExecuteAsync<T>(
         AutoUIScopedRetryScope<T> scope,
         AutoUIScopedRetryWindow? window = null,
@@ -291,6 +424,7 @@ public static class AutoUIScopedRetryExecutor
         var context = new AutoUIScopedRetryContext(window, clock, linked.Token, deadline);
         var routes = scope.RecoveryRoutes ?? [];
         Exception? originalError = null;
+        var canSwitchImplementation = false;
         try
         {
             var success = await VerifyAsync(
@@ -316,7 +450,10 @@ public static class AutoUIScopedRetryExecutor
                 var recovery = await RecoverAsync(scope, routes, failure, context, diagnostics)
                     .ConfigureAwait(false);
                 if (recovery != AutoUIRecoveryOutcome.Recovered)
-                    return RecoveryExecution(recovery, success.Error);
+                    return RecoveryExecution(
+                        recovery,
+                        success.Error,
+                        canSwitchImplementation: false);
                 return await ObserveOnlyAsync(success.Error).ConfigureAwait(false);
             }
             if (success.Value is { IsComplete: true })
@@ -338,7 +475,9 @@ public static class AutoUIScopedRetryExecutor
                             ? AutoUIScopedRetryDisposition.Failed
                             : AutoUIScopedRetryDisposition.Unknown,
                         default,
-                        originalError);
+                        originalError,
+                        canSwitchImplementation: checkpoint.Error is null);
+                var checkpointDispatches = context.DispatchCount;
                 var recovery = await RecoverAsync(
                     scope,
                     routes,
@@ -352,7 +491,11 @@ public static class AutoUIScopedRetryExecutor
                     context,
                     diagnostics).ConfigureAwait(false);
                 if (recovery != AutoUIRecoveryOutcome.Recovered)
-                    return RecoveryExecution(recovery, error);
+                    return RecoveryExecution(
+                        recovery,
+                        error,
+                        canSwitchImplementation: checkpoint.Error is null &&
+                            context.DispatchCount == checkpointDispatches);
                 success = await VerifyAsync(
                     scope.ObserveSuccessAsync,
                     window,
@@ -372,7 +515,8 @@ public static class AutoUIScopedRetryExecutor
                     return Execution(
                         AutoUIScopedRetryDisposition.DispatchLimitExceeded,
                         default,
-                        originalError);
+                        originalError,
+                        canSwitchImplementation);
             }
 
             while (true)
@@ -392,7 +536,8 @@ public static class AutoUIScopedRetryExecutor
                     return Execution(
                         AutoUIScopedRetryDisposition.DispatchLimitExceeded,
                         default,
-                        originalError);
+                        originalError,
+                        canSwitchImplementation);
                 }
                 catch (OperationCanceledException error) when (cancellation.IsCancellationRequested)
                 {
@@ -407,14 +552,16 @@ public static class AutoUIScopedRetryExecutor
                     return Execution(
                         AutoUIScopedRetryDisposition.DeadlineExceeded,
                         default,
-                        originalError);
+                        originalError,
+                        canSwitchImplementation);
                 }
                 catch (Exception error)
                 {
                     return Execution(
                         AutoUIScopedRetryDisposition.Failed,
                         default,
-                        originalError ?? error);
+                        originalError ?? error,
+                        canSwitchImplementation: context.DispatchCount == 0);
                 }
 
                 if (result.ActionDispatched && context.DispatchCount == beforeDispatches)
@@ -438,9 +585,24 @@ public static class AutoUIScopedRetryExecutor
                         AutoUIScopedRetryDisposition.Succeeded,
                         result.Value,
                         null);
+                if (result.Disposition == AutoUIScopedRetryDisposition.Aborted)
+                    return Execution(
+                        AutoUIScopedRetryDisposition.Aborted,
+                        default,
+                        result.Error ?? originalError);
                 if (result.Disposition is AutoUIScopedRetryDisposition.Failed or
                     AutoUIScopedRetryDisposition.Cancelled)
-                    return Execution(result.Disposition, default, originalError);
+                {
+                    var failedAttemptDispatched = result.ActionDispatched ||
+                        context.DispatchCount > beforeDispatches;
+                    return Execution(
+                        result.Disposition,
+                        default,
+                        originalError,
+                        canSwitchImplementation: result.Disposition ==
+                                AutoUIScopedRetryDisposition.Failed &&
+                            (!failedAttemptDispatched || result.PostconditionNotReached));
+                }
                 if (result.Disposition is not (
                     AutoUIScopedRetryDisposition.Retry or
                     AutoUIScopedRetryDisposition.Recover or
@@ -460,17 +622,25 @@ public static class AutoUIScopedRetryExecutor
                         AutoUIScopedRetryDisposition.Succeeded,
                         success.Value.Value,
                         null);
+                if (success.Error is not null)
+                    return Execution(
+                        AutoUIScopedRetryDisposition.Unknown,
+                        default,
+                        originalError ?? success.Error);
 
+                var dispatched = result.ActionDispatched ||
+                    context.DispatchCount > beforeDispatches;
+                canSwitchImplementation =
+                    result.Disposition != AutoUIScopedRetryDisposition.Unknown &&
+                    (!dispatched || result.PostconditionNotReached);
                 if (!scope.AutomaticRetry)
                     return Execution(
                         result.Disposition == AutoUIScopedRetryDisposition.Unknown
                             ? AutoUIScopedRetryDisposition.Unknown
                             : AutoUIScopedRetryDisposition.Failed,
                         default,
-                        originalError);
-
-                var dispatched = result.ActionDispatched ||
-                    context.DispatchCount > beforeDispatches;
+                        originalError,
+                        canSwitchImplementation);
                 if (!dispatched &&
                     result.Disposition is AutoUIScopedRetryDisposition.Retry or
                         AutoUIScopedRetryDisposition.Recover)
@@ -486,7 +656,8 @@ public static class AutoUIScopedRetryExecutor
                             return Execution(
                                 AutoUIScopedRetryDisposition.DispatchLimitExceeded,
                                 default,
-                                originalError);
+                                originalError,
+                                canSwitchImplementation);
                         await DelayAsync(context, context.AttemptNumber).ConfigureAwait(false);
                         continue;
                     }
@@ -506,10 +677,15 @@ public static class AutoUIScopedRetryExecutor
                     result.PostconditionNotReached,
                     context.AttemptNumber,
                     "Attempt");
+                var dispatchesBeforeRecovery = context.DispatchCount;
                 var recovery = await RecoverAsync(scope, routes, evidence, context, diagnostics)
                     .ConfigureAwait(false);
                 if (recovery != AutoUIRecoveryOutcome.Recovered)
-                    return RecoveryExecution(recovery, originalError);
+                    return RecoveryExecution(
+                        recovery,
+                        originalError,
+                        canSwitchImplementation &&
+                            context.DispatchCount == dispatchesBeforeRecovery);
 
                 success = await VerifyAsync(
                     scope.ObserveSuccessAsync,
@@ -526,6 +702,8 @@ public static class AutoUIScopedRetryExecutor
                         AutoUIScopedRetryDisposition.Unknown,
                         default,
                         originalError);
+                if (context.DispatchCount != dispatchesBeforeRecovery)
+                    canSwitchImplementation = false;
                 if (result.Disposition == AutoUIScopedRetryDisposition.Unknown ||
                     !replayIsExplicitlySafe ||
                     context.DispatchCount >= window.MaximumDispatches)
@@ -536,7 +714,8 @@ public static class AutoUIScopedRetryExecutor
                             ? AutoUIScopedRetryDisposition.Unknown
                             : AutoUIScopedRetryDisposition.DispatchLimitExceeded,
                         default,
-                        originalError);
+                        originalError,
+                        canSwitchImplementation);
                 }
             }
         }
@@ -545,14 +724,16 @@ public static class AutoUIScopedRetryExecutor
             return Execution(
                 AutoUIScopedRetryDisposition.Cancelled,
                 default,
-                originalError ?? error);
+                originalError ?? error,
+                canSwitchImplementation: false);
         }
         catch (OperationCanceledException error)
         {
             return Execution(
                 AutoUIScopedRetryDisposition.DeadlineExceeded,
                 default,
-                originalError ?? error);
+                originalError ?? error,
+                canSwitchImplementation);
         }
 
         async Task<AutoUIScopedRetryExecution<T>> ObserveOnlyAsync(Exception unknownError)
@@ -576,7 +757,8 @@ public static class AutoUIScopedRetryExecutor
 
         AutoUIScopedRetryExecution<T> RecoveryExecution(
             AutoUIRecoveryOutcome recovery,
-            Exception? error) =>
+            Exception? error,
+            bool canSwitchImplementation = false) =>
             Execution(
                 recovery switch
                 {
@@ -591,12 +773,14 @@ public static class AutoUIScopedRetryExecutor
                     _ => AutoUIScopedRetryDisposition.RecoveryFailed
                 },
                 default,
-                error);
+                error,
+                canSwitchImplementation);
 
         AutoUIScopedRetryExecution<T> Execution(
             AutoUIScopedRetryDisposition disposition,
             T? value,
-            Exception? error) =>
+            Exception? error,
+            bool canSwitchImplementation = false) =>
             new(
                 disposition,
                 value,
@@ -605,7 +789,8 @@ public static class AutoUIScopedRetryExecutor
                 context.DispatchCount,
                 context.RecoveryNumber,
                 ClampToNonnegative(deadline - clock.GetUtcNow()),
-                [.. diagnostics]);
+                [.. diagnostics],
+                canSwitchImplementation);
     }
 
     private static async Task<AutoUIRecoveryOutcome> RecoverAsync<T>(
