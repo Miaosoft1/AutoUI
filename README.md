@@ -81,6 +81,8 @@ attach 按顺序尝试候选，只在未找到时继续。歧义不会静默选�
 
 `AutoUIBrowser.Launch` 打开专用浏览器，`permissions` 在第一个标签打开前授予整个 context。`AutoUIBrowser.GrantPermissions` 在会话启动后补授权限；调用方随后重新导航，让新文档看到授权。登录页和登录后页面需要不同权限时这样做，不要按浏览器模式让页面长期缺少能力。
 
+在专用浏览器上调用 `CreateContext()` 可新建隔离的 Cookie、权限和标签环境。各子上下文可单独释放；原浏览器最后释放。
+
 ## 浏览器网络订阅
 
 `AutoUIBrowserControl.SubscribeNetwork` 默认只返回请求/响应元数据。请求体、响应正文和请求头均为 opt-in；可在读取正文前通过 URL filter 限定范围，并用 header allowlist 限制敏感字段。订阅在释放时等待已排队响应读取结束。

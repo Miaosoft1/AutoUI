@@ -130,6 +130,8 @@ await obs.SetSceneItemEnabledAsync("Scene", items[0].SceneItemId, true, cancella
 
 `AutoUIBrowser.Launch` 管理专用浏览器，`Connect` 连接用户明确提供的 CDP endpoint。专用连接关闭自有浏览器；CDP 连接只断开，不关闭外部页面。
 
+对 `Launch` 返回的浏览器可调用 `CreateContext(permissions)`。每个返回值有独立的 Cookie、权限和页面；`Tabs()` 只列该上下文的页面，`DisposeAsync()` 只关闭该上下文。原浏览器须活到其所有子上下文结束；关闭原浏览器会一起关闭子上下文。CDP 保留原有枚举行为，不支持 `CreateContext`。
+
 `Launch` 的 `permissions` 在第一个标签打开前授予整个 context。`AutoUIBrowser.GrantPermissions` 在会话启动后补授权限：文档保留加载时的权限状态，所以调用方在补授后重新导航，让后续页面看到新授权。需要“登录页看不到、登录后才能用”的能力（例如本地服务访问）用后者，不要因为浏览器模式不同而让页面长期缺少权限。
 
 `Open` 创建页面，`NavigateTo` 导航已有页面，导航后不会因失败创建第二个标签。DOM 查找必须显式限定 page/frame/element。

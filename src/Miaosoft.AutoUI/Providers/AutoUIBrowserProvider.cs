@@ -7,12 +7,12 @@ using Microsoft.Playwright;
 
 namespace Miaosoft.AutoUI.Providers;
 
-internal sealed class AutoUIBrowserConnection(IPlaywright playwright, IBrowser browser, IBrowserContext context, bool owned) : IAsyncDisposable
+internal sealed class AutoUIBrowserConnection(IPlaywright? playwright, IBrowser browser, IBrowserContext context, bool owned) : IAsyncDisposable
 {
-    internal IPlaywright Playwright { get; } = playwright;
     internal IBrowser Browser { get; } = browser;
     internal IBrowserContext Context { get; } = context;
-    internal bool Owned { get; } = owned;
+    internal bool OwnsBrowser { get; } = owned;
+    internal bool IsExternal => !OwnsBrowser && playwright is not null;
     internal bool Disposed { get; private set; }
     internal ConcurrentDictionary<string, IPage> Pages { get; } = new();
     private readonly object _registration = new();
@@ -29,8 +29,15 @@ internal sealed class AutoUIBrowserConnection(IPlaywright playwright, IBrowser b
     {
         if (Disposed) return;
         Disposed = true;
-        try { if (Owned && Browser.IsConnected) await Browser.CloseAsync(); }
-        finally { Playwright.Dispose(); }
+        try
+        {
+            if (Browser.IsConnected)
+            {
+                if (OwnsBrowser) await Browser.CloseAsync();
+                else if (!IsExternal) await Context.CloseAsync();
+            }
+        }
+        finally { playwright?.Dispose(); }
     }
 }
 
@@ -109,27 +116,7 @@ internal sealed class AutoUIBrowserProvider(AutoUIRuntime runtime) : IAutoUIProv
                 Channel = channel, Headless = headless, Timeout = (float)context.RemainingMs,
                 Args = ["--no-first-run", "--no-default-browser-check"]
             }));
-            var browserContext = await Guard(() => browser.NewContextAsync(new()
-            {
-                ViewportSize = ViewportSize.NoViewport,
-                // The browser is part of the surface the site sees, and Chromium's headless agent carries
-                // the "HeadlessChrome" token. The Channels platform reacts to that token by redirecting a
-                // platform page to its home page (measured 2026-12-02: /platform/live/home and the
-                // commodity link stay with the browser's own agent and land on /platform/ with the
-                // headless one). Pinning the agent for both modes keeps the page flow identical, so no
-                // caller has to know which mode it runs in.
-                UserAgent = UserAgent(browser.Version)
-            }));
-            // Permissions are part of the browser, not of the page flow: a page that is granted a
-            // permission while headed is denied it while headless, because headless has no prompt to
-            // answer. Granting the requested permissions on the dedicated context makes both modes
-            // behave the same way instead of branching in the caller.
-            if (permissions is { Count: > 0 })
-                await Guard(async () =>
-                {
-                    await browserContext.GrantPermissionsAsync([.. permissions]);
-                    return true;
-                });
+            var browserContext = await NewContextAsync(browser, permissions);
             context.ThrowIfCancellationRequested();
             var id = Guid.NewGuid().ToString("N");
             context.Runtime.Browsers[id] = new(playwright, browser, browserContext, true);
@@ -142,6 +129,54 @@ internal sealed class AutoUIBrowserProvider(AutoUIRuntime runtime) : IAutoUIProv
             throw;
         }
     }
+
+    internal static async Task<AutoUIBrowser?> CreateContext(
+        string connectionId, AutoUIOperationContext operation, IReadOnlyList<string>? permissions)
+    {
+        operation.ThrowIfCancellationRequested();
+        var host = Connection(operation.Runtime, connectionId);
+        if (!host.OwnsBrowser)
+            throw new ArgumentException("CreateContext requires the original launched browser.");
+        operation.MarkActionDispatched();
+        var context = await NewContextAsync(host.Browser, permissions);
+        try
+        {
+            operation.ThrowIfCancellationRequested();
+            var id = Guid.NewGuid().ToString("N");
+            operation.Runtime.Browsers[id] = new(null, host.Browser, context, false);
+            return new(operation.Runtime, id);
+        }
+        catch
+        {
+            if (host.Browser.IsConnected) await context.CloseAsync();
+            throw;
+        }
+    }
+
+    private static async Task<IBrowserContext> NewContextAsync(IBrowser browser, IReadOnlyList<string>? permissions)
+    {
+        var context = await Guard(() => browser.NewContextAsync(new()
+        {
+            ViewportSize = ViewportSize.NoViewport,
+            UserAgent = UserAgent(browser.Version)
+        }));
+        if (permissions is not { Count: > 0 }) return context;
+        try
+        {
+            await Guard(async () =>
+            {
+                await context.GrantPermissionsAsync([.. permissions]);
+                return true;
+            });
+            return context;
+        }
+        catch
+        {
+            if (browser.IsConnected) await context.CloseAsync();
+            throw;
+        }
+    }
+
     internal static async Task<AutoUIBrowser?> Connect(string endpoint, AutoUIOperationContext context)
     {
         context.ThrowIfCancellationRequested();

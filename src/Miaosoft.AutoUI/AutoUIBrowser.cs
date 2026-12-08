@@ -25,6 +25,14 @@ public sealed class AutoUIBrowser : AutoUIControl, IAsyncDisposable
         return new(runtime, "Launch", "browser",
             context => AutoUIBrowserProvider.Launch(kind, headless, context, permissions), null);
     }
+
+    /// <summary>
+    /// Creates a fresh context in this launched browser with its own tabs, cookies and permissions.
+    /// Disposing it closes only that context. Keep the original browser alive until its contexts finish.
+    /// </summary>
+    public AutoUIOperation<AutoUIBrowser?> CreateContext(IReadOnlyList<string>? permissions = null) =>
+        New<AutoUIBrowser?>("CreateContext", context =>
+            AutoUIBrowserProvider.CreateContext(ConnectionId, context, permissions), null);
     /// <summary>
     /// Grants permissions on this session's context after launch. A document keeps the permission state
     /// it loaded with, so the caller navigates the tab again when the page has to see the new grant;
@@ -74,8 +82,11 @@ public sealed class AutoUIBrowser : AutoUIControl, IAsyncDisposable
     {
         context.ThrowIfCancellationRequested();
         var connection = AutoUIBrowserProvider.Connection(Runtime, ConnectionId);
-        return Task.FromResult<IReadOnlyList<AutoUIBrowserControl>?>(connection.Browser.Contexts
-            .SelectMany(c => c.Pages).Where(p => !p.IsClosed).Select(p => connection.Register(Runtime, p)).ToArray());
+        var pages = connection.IsExternal
+            ? connection.Browser.Contexts.SelectMany(c => c.Pages)
+            : connection.Context.Pages;
+        return Task.FromResult<IReadOnlyList<AutoUIBrowserControl>?>(pages
+            .Where(p => !p.IsClosed).Select(p => connection.Register(Runtime, p)).ToArray());
     }, null);
     public async ValueTask DisposeAsync()
     {

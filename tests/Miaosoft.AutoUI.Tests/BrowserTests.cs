@@ -52,6 +52,52 @@ public sealed class BrowserTests
     }
 
     [TestMethod]
+    public async Task TenContextsIsolateCookiesTabsAndDisposal()
+    {
+        await using var runtime = new AutoUIRuntime { Options = new(0, 0, 10000) };
+        await using var browser = await AutoUIBrowser.Launch(runtime: runtime, headless: true);
+        Assert.IsNotNull(browser);
+        var sessions = new List<(AutoUIBrowser Context, AutoUIBrowserControl Page)>();
+        try
+        {
+            for (var i = 0; i < 10; i++)
+            {
+                var context = await browser.CreateContext(i == 0 ? ["geolocation"] : null);
+                Assert.IsNotNull(context);
+                var page = await context.Open("about:blank");
+                Assert.IsNotNull(page);
+                sessions.Add((context, page));
+                await NativePage(runtime, page).RouteAsync("**/*", route =>
+                    route.FulfillAsync(new() { ContentType = "text/html", Body = "<title>isolation fixture</title>" }));
+            }
+            await Task.WhenAll(sessions.Select(async (session, i) =>
+            {
+                await session.Page.NavigateTo("http://127.0.0.1:1/");
+                await session.Page.EvaluateAsync<string>("value => document.cookie = value", $"context={i}");
+            }));
+
+            Assert.IsEmpty((await browser.Tabs())!);
+            for (var i = 0; i < sessions.Count; i++)
+            {
+                var (context, page) = sessions[i];
+                Assert.AreEqual(page.Id, (await context.Tabs())!.Single().Id);
+                Assert.AreEqual($"context={i}", await page.EvaluateAsync<string>("document.cookie"));
+                const string Query = "navigator.permissions.query({name:'geolocation'}).then(r => r.state)";
+                Assert.AreEqual(i == 0, await page.EvaluateAsync<string>(Query) == "granted");
+            }
+
+            await sessions[4].Context.DisposeAsync();
+            Assert.IsNull(await sessions[4].Page.GetUrl());
+            for (var i = 0; i < sessions.Count; i++)
+                if (i != 4) Assert.AreEqual($"context={i}", await sessions[i].Page.EvaluateAsync<string>("document.cookie"));
+        }
+        finally
+        {
+            foreach (var (context, _) in sessions) await context.DisposeAsync();
+        }
+    }
+
+    [TestMethod]
     public async Task GrantPermissionsAfterLaunchAppliesToTheNextDocument()
     {
         await using var runtime = new AutoUIRuntime { Options = new(0, 1, 10000) };
