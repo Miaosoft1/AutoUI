@@ -184,6 +184,7 @@ await using var subscription = await page.SubscribeNetwork(
 - `ResetActivity` 和 `RunOperationAsync` 重置下一次刷新计时。
 - 业务操作与刷新互斥，避免刷新和点击、输入或导航并发。
 - 状态检查返回 `false` 或无法判定时，保活进入结构化异常状态。
+- 可选的 `OnStopped` 在保活因失败停止时收到最终的 `AutoUIFailure`；观察者异常不会替换或清除原来的失败状态。
 
 ## 一次性调度
 

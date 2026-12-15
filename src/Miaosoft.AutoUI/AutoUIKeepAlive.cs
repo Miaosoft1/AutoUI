@@ -7,6 +7,10 @@ public sealed record AutoUIKeepAliveOptions(
     double JitterFraction,
     Func<AutoUIControl, Task<bool?>> StatusCheck)
 {
+    // An optional observer for the structured stop reason. It runs after the loop has recorded the
+    // failure and must not replace it when it throws.
+    public Action<AutoUIFailure>? OnStopped { get; init; }
+
     public AutoUIKeepAliveOptions Validate()
     {
         if (Interval <= TimeSpan.Zero)
@@ -162,6 +166,20 @@ public sealed class AutoUIKeepAlive : IAsyncDisposable
                 _failure = error;
                 _stopped = true;
             }
+            NotifyStopped(error);
+        }
+    }
+
+    private void NotifyStopped(AutoUIFailure failure)
+    {
+        if (_options.OnStopped is not { } stopped) return;
+        try
+        {
+            stopped(failure);
+        }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        {
+            // An observer must not replace the keep-alive failure.
         }
     }
 

@@ -461,10 +461,15 @@ public sealed class BrowserTests
         var page = await browser.Open("about:blank");
         Assert.IsNotNull(page);
         var authenticated = true;
+        var stopped = new TaskCompletionSource<AutoUIFailure>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
         await using var keepAlive = AutoUIKeepAlive.Start(page, new(
             TimeSpan.FromSeconds(30),
             JitterFraction: 0,
-            StatusCheck: _ => Task.FromResult<bool?>(authenticated)), clock);
+            StatusCheck: _ => Task.FromResult<bool?>(authenticated))
+        {
+            OnStopped = failure => stopped.TrySetResult(failure)
+        }, clock);
 
         authenticated = false;
         clock.Advance(30000);
@@ -475,6 +480,8 @@ public sealed class BrowserTests
         });
         await Assert.ThrowsExactlyAsync<AutoUIFailure>(async () =>
             await keepAlive.RunOperationAsync(_ => Task.FromResult(true)));
+        var stoppedFailure = await stopped.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        StringAssert.Contains(stoppedFailure.Message, "Browser login session expired.");
     }
     private static async Task SpinUntil(Func<bool> condition)
     {
