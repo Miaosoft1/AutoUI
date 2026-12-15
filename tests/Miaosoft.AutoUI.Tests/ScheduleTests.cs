@@ -87,6 +87,20 @@ public sealed class ScheduleTests
     }
 
     [TestMethod]
+    public void WindowReplayMayKeepAnElapsedEndingButNotAnInvertedWindow()
+    {
+        var clock = new FixedEpochClock();
+        string[] args = ["--ending", "1969-12-31T23:59:00Z"];
+        var ending = DateTimeOffset.UnixEpoch.AddMinutes(-1);
+        var start = ending.AddMinutes(-1);
+
+        Assert.ThrowsExactly<ArgumentException>(() => AutoUISchedule.ParseWindow(args, start, clock: clock));
+        Assert.AreEqual(ending, AutoUISchedule.ParseWindow(args, start, null, clock, requireFutureEnding: false).RunAt);
+        Assert.ThrowsExactly<ArgumentException>(() =>
+            AutoUISchedule.ParseWindow(args, ending, null, clock, requireFutureEnding: false));
+    }
+
+    [TestMethod]
     public void StartWithoutADateTakesTheNextOccurrenceOfThatLocalTime()
     {
         var clock = new ManualClock();

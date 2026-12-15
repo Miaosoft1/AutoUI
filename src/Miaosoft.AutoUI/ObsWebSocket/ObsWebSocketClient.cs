@@ -3,15 +3,32 @@ using System.Net.WebSockets;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Threading.Channels;
 
 namespace Miaosoft.AutoUI.Obs;
+
+public sealed record ObsWebSocketDiagnostic(
+    string RequestId,
+    string RequestType,
+    JsonElement? RequestData,
+    JsonElement? ResponseData,
+    bool Succeeded,
+    AutoUIDispatchState DispatchState,
+    int? StatusCode,
+    string? StatusComment,
+    string? ExceptionType,
+    string? ExceptionMessage,
+    TimeSpan Elapsed)
+{
+    public bool ActionDispatched => DispatchState is not AutoUIDispatchState.NotDispatched;
+}
 
 public sealed class ObsWebSocketClient : IAsyncDisposable
 {
     private readonly ObsWebSocketConnectionOptions _options;
     private readonly Func<ObsEvent, CancellationToken, Task>? _eventHandler;
-    private readonly ConcurrentDictionary<string, TaskCompletionSource<JsonElement>> _pending =
+    private readonly ConcurrentDictionary<string, TaskCompletionSource<ObsWebSocketResponse>> _pending =
         new(StringComparer.Ordinal);
     private Channel<ObsEvent> _events = Channel.CreateUnbounded<ObsEvent>(
         new UnboundedChannelOptions
@@ -39,6 +56,8 @@ public sealed class ObsWebSocketClient : IAsyncDisposable
 
     public bool IsConnected => _connected &&
         _socket?.State == WebSocketState.Open;
+
+    public event Action<ObsWebSocketDiagnostic>? OperationCompleted;
 
     public async Task ConnectAsync(CancellationToken cancellation = default)
     {
@@ -384,14 +403,78 @@ public sealed class ObsWebSocketClient : IAsyncDisposable
         CancellationToken cancellation = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(requestType);
+        var started = TimeProvider.System.GetTimestamp();
+        var requestId = Guid.NewGuid().ToString("N");
+        var dispatchState = AutoUIDispatchState.NotDispatched;
+        JsonElement? requestDiagnostic = null;
+        JsonElement? responseDiagnostic = null;
+        int? statusCode = null;
+        string? statusComment = null;
+        string? exceptionType = null;
+        string? exceptionMessage = null;
+        try { requestDiagnostic = ObsDiagnosticData.Capture(requestData); }
+        catch { }
+        try
+        {
+            var response = await RequestCoreAsync(
+                    requestType,
+                    requestData,
+                    requestId,
+                    () => dispatchState = AutoUIDispatchState.Unknown,
+                    () => dispatchState = AutoUIDispatchState.Dispatched,
+                    cancellation)
+                .ConfigureAwait(false);
+            responseDiagnostic = ObsDiagnosticData.Sanitize(response.ResponseData);
+            statusCode = response.StatusCode;
+            statusComment = response.StatusComment;
+            return response.ResponseData;
+        }
+        catch (ObsRequestException error)
+        {
+            responseDiagnostic = error.ResponseData is { } data
+                ? ObsDiagnosticData.Sanitize(data)
+                : null;
+            statusCode = error.StatusCode;
+            statusComment = error.Comment;
+            exceptionType = error.GetType().Name;
+            exceptionMessage = DiagnosticExceptionMessage(error);
+            throw;
+        }
+        catch (Exception error)
+        {
+            exceptionType = error.GetType().Name;
+            exceptionMessage = DiagnosticExceptionMessage(error);
+            throw;
+        }
+        finally
+        {
+            AutoUICallbacks.Invoke(
+                OperationCompleted,
+                new(
+                    requestId,
+                    requestType,
+                    requestDiagnostic,
+                    responseDiagnostic,
+                    exceptionType is null,
+                    dispatchState,
+                    statusCode,
+                    statusComment,
+                    exceptionType,
+                    exceptionMessage,
+                    TimeProvider.System.GetElapsedTime(started)));
+        }
+    }
+
+    private async Task<ObsWebSocketResponse> RequestCoreAsync(
+        string requestType,
+        object? requestData,
+        string requestId,
+        Action dispatchStarted,
+        Action dispatchCompleted,
+        CancellationToken cancellation)
+    {
         if (!IsConnected)
             await ConnectAsync(cancellation).ConfigureAwait(false);
-
-        var requestId = Guid.NewGuid().ToString("N");
-        var completion = new TaskCompletionSource<JsonElement>(
-            TaskCreationOptions.RunContinuationsAsynchronously);
-        if (!_pending.TryAdd(requestId, completion))
-            throw new InvalidOperationException("OBS request identifier collision.");
 
         var message = new
         {
@@ -406,17 +489,23 @@ public sealed class ObsWebSocketClient : IAsyncDisposable
         var text = JsonSerializer.Serialize(message, ObsProtocolJson.Options);
         var bytes = Encoding.UTF8.GetBytes(text);
         var socket = _socket ?? throw new ObsConnectionException("OBS socket is unavailable.");
+        var completion = new TaskCompletionSource<ObsWebSocketResponse>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        if (!_pending.TryAdd(requestId, completion))
+            throw new InvalidOperationException("OBS request identifier collision.");
 
         try
         {
             await _sendGate.WaitAsync(cancellation).ConfigureAwait(false);
             try
             {
+                dispatchStarted();
                 await socket.SendAsync(
                     bytes,
                     WebSocketMessageType.Text,
                     true,
                     cancellation).ConfigureAwait(false);
+                dispatchCompleted();
             }
             finally
             {
@@ -429,7 +518,8 @@ public sealed class ObsWebSocketClient : IAsyncDisposable
             throw new ObsOperationUnknownException(
                 requestType,
                 $"OBS request '{requestType}' may have been dispatched because its socket write failed.",
-                error);
+                error,
+                requestId);
         }
         catch (OperationCanceledException)
         {
@@ -452,7 +542,8 @@ public sealed class ObsWebSocketClient : IAsyncDisposable
             throw new ObsOperationUnknownException(
                 requestType,
                 $"OBS request '{requestType}' was dispatched but no response arrived before the timeout.",
-                error);
+                error,
+                requestId);
         }
         catch (OperationCanceledException)
         {
@@ -626,21 +717,26 @@ public sealed class ObsWebSocketClient : IAsyncDisposable
         if (!_pending.TryRemove(requestId, out var completion)) return;
 
         var status = response.GetProperty("requestStatus");
+        var code = status.GetProperty("code").GetInt32();
+        var comment = status.TryGetProperty("comment", out var commentProperty)
+            ? commentProperty.GetString()
+            : null;
+        var responseData = response.TryGetProperty("responseData", out var data)
+            ? data.Clone()
+            : JsonSerializer.SerializeToElement(new { });
         if (!status.GetProperty("result").GetBoolean())
         {
-            var code = status.GetProperty("code").GetInt32();
-            var comment = status.TryGetProperty("comment", out var commentProperty)
-                ? commentProperty.GetString()
-                : null;
             completion.TrySetException(
-                new ObsRequestException(requestType, code, comment));
+                new ObsRequestException(
+                    requestType,
+                    code,
+                    comment,
+                    requestId: requestId,
+                    responseData: ObsDiagnosticData.Sanitize(responseData)));
             return;
         }
 
-        completion.TrySetResult(
-            response.TryGetProperty("responseData", out var data)
-                ? data.Clone()
-                : JsonSerializer.SerializeToElement(new { }));
+        completion.TrySetResult(new(code, comment, responseData));
     }
 
     private async Task EventLoopAsync(CancellationToken cancellation)
@@ -760,4 +856,19 @@ public sealed class ObsWebSocketClient : IAsyncDisposable
             "OBS_MEDIA_STATE_ERROR" => ObsMediaState.Error,
             _ => ObsMediaState.Unknown
         };
+
+    private sealed record ObsWebSocketResponse(
+        int StatusCode,
+        string? StatusComment,
+        JsonElement ResponseData);
+
+    private static string DiagnosticExceptionMessage(Exception error)
+    {
+        var message = Regex.Replace(
+            error.Message,
+            @"(?:https?|wss?)://\S+",
+            "[url]",
+            RegexOptions.IgnoreCase);
+        return message.Length <= 2048 ? message : message[..2048];
+    }
 }

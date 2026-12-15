@@ -89,19 +89,43 @@ internal sealed class AutoUIDesktopProvider : IAutoUIProvider
                 var target = (AutoUIDesktopTarget)node.Handle;
                 target.Window.Verify();
                 context.ThrowIfCancellationRequested();
-                if (action == UiAction.Show) { AutoUINativeWindow.Show(target.Window); return true; }
-                if (action == UiAction.PressKey) { AutoUINativeWindow.Key(target.Window, value!, context); return true; }
+                if (action == UiAction.Show)
+                {
+                    context.BeginActionDispatch();
+                    AutoUINativeWindow.Show(target.Window);
+                    context.MarkActionDispatched();
+                    return true;
+                }
+                if (action == UiAction.PressKey)
+                {
+                    context.BeginActionDispatch();
+                    AutoUINativeWindow.Key(target.Window, value!, context);
+                    context.MarkActionDispatched();
+                    return true;
+                }
                 var element = target.Element;
                 if (element is null) throw new AutoUIFailure(FailureKind.Unsupported, "Choose an element before performing this action.");
                 if (!element.Current.IsEnabled) throw new AutoUIFailure(FailureKind.Failed, "Element is disabled.");
                 if (action == UiAction.Click && element.TryGetCurrentPattern(InvokePattern.Pattern, out var invoke))
-                { ((InvokePattern)invoke).Invoke(); return true; }
+                {
+                    context.BeginActionDispatch();
+                    ((InvokePattern)invoke).Invoke();
+                    context.MarkActionDispatched();
+                    return true;
+                }
                 if (action is UiAction.Click or UiAction.Select && element.TryGetCurrentPattern(SelectionItemPattern.Pattern, out var select))
-                { ((SelectionItemPattern)select).Select(); return true; }
+                {
+                    context.BeginActionDispatch();
+                    ((SelectionItemPattern)select).Select();
+                    context.MarkActionDispatched();
+                    return true;
+                }
                 if (action == UiAction.Input && element.TryGetCurrentPattern(ValuePattern.Pattern, out var val))
                 {
                     if (((ValuePattern)val).Current.IsReadOnly) throw new AutoUIFailure(FailureKind.Failed, "Element is read-only.");
+                    context.BeginActionDispatch();
                     ((ValuePattern)val).SetValue(value!);
+                    context.MarkActionDispatched();
                     return true;
                 }
                 if (action is UiAction.Check or UiAction.Uncheck)
@@ -112,7 +136,12 @@ internal sealed class AutoUIDesktopProvider : IAutoUIProvider
                     var desired = action == UiAction.Check ? ToggleState.On : ToggleState.Off;
                     if (pattern.Current.ToggleState == ToggleState.Indeterminate)
                         throw new AutoUIFailure(FailureKind.Unsupported, "Indeterminate toggle requires an application-specific action.");
-                    if (pattern.Current.ToggleState != desired) pattern.Toggle();
+                    if (pattern.Current.ToggleState != desired)
+                    {
+                        context.BeginActionDispatch();
+                        pattern.Toggle();
+                        context.MarkActionDispatched();
+                    }
                     return true;
                 }
                 AutoUINativeWindow.RequireForeground(target.Window);
@@ -122,14 +151,20 @@ internal sealed class AutoUIDesktopProvider : IAutoUIProvider
                     throw new AutoUIFailure(FailureKind.Unavailable, "Element has no visible bounds.");
                 var point = new Point((int)(rect.X + rect.Width / 2), (int)(rect.Y + rect.Height / 2));
                 if (action is UiAction.Click or UiAction.Hover)
+                {
+                    context.BeginActionDispatch();
                     AutoUINativeWindow.Move(target.Window, bounds, point, action == UiAction.Click, context);
+                    context.MarkActionDispatched();
+                }
                 else if (action is UiAction.Input or UiAction.TypeText)
                 {
                     AutoUINativeWindow.VerifyPoint(target.Window, bounds, point);
                     element.SetFocus();
                     context.ThrowIfCancellationRequested();
                     if (!element.Current.HasKeyboardFocus) throw new AutoUIFailure(FailureKind.Failed, "Element did not receive keyboard focus.");
+                    context.BeginActionDispatch();
                     AutoUINativeWindow.Type(target.Window, value!, action == UiAction.Input, context);
+                    context.MarkActionDispatched();
                 }
                 else throw new AutoUIFailure(FailureKind.Unsupported, $"Element does not support {action}.");
                 return true;

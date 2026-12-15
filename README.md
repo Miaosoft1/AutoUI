@@ -46,6 +46,7 @@ Sample 打开本地 `data:` 页面并点击固定按钮，随后启动一个新 
 - 音频监听/静音、场景项可见性、虚拟摄像头状态与开关。
 - 正常写请求以 `requestStatus.result=true` 为成功；连接中断后已发送、未响应的操作返回 `Unknown`，不会自动重发。
 - `MONITOR_ONLY` 不接受写入；OBS 33 会将该值静默改成 `MONITOR_AND_OUTPUT`。
+- `OperationCompleted` 诊断包含关联 ID、脱敏 request/response 数据、dispatch state、RPC status/comment、异常与耗时；单个订阅器异常不会改变请求结果。
 
 公共库不读取 OBS 原生配置、不知道密码文件位置，也不包含直播流程、场景名称或素材路径。
 
@@ -72,6 +73,8 @@ attach 按顺序尝试候选，只在未找到时继续。歧义不会静默选�
 ## target retry 与 scoped recovery
 
 `AutoUIOperation` / `AutoUIRetryExecutor` 只重试明确未派发的目标解析；已经发出的 click、input、navigation 或 submit 不会因后置检查失败而盲目重放。
+
+顶层 operation 通过 `OperationCompleted` 报告 `NotDispatched`、`Dispatched` 或无法确认的 `Unknown`。浏览器 action 在 actionability resolve 后才开始 dispatch；诊断与完成订阅器相互隔离。
 
 完整业务意图使用独立的 `AutoUIScopedRetryExecutor`。scope 可以是 `SingleStep` 或 `Bundled`。未派发且 checkpoint 仍有效时，可以退避后重新 Resolve 整个 scope 而无需 recovery route；checkpoint 失效或已派发时，只有唯一匹配 route 恢复并验证 checkpoint 后才允许完整重放。它与 target retry 不共享执行语义，并使用同一个 total/business deadline、dispatch budget、verify timeout、bounded backoff、`TimeProvider` 和取消令牌。`Unknown` 只能观察或恢复，不能授权再次派发。
 

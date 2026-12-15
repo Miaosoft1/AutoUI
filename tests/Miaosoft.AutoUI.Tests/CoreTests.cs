@@ -47,6 +47,76 @@ public sealed class CoreTests
         Assert.AreEqual(1, provider.Actions);
         Assert.AreEqual(1, runtime.FailureCount);
     }
+
+    [TestMethod]
+    public async Task ActionReceiptKeepsDispatchStateWhenTheProviderFails()
+    {
+        await using var runtime = new AutoUIRuntime(installProviders: false);
+        var provider = new FakeProvider { Exists = true, FailAction = true };
+        runtime.Register(ProviderKind.Window, provider);
+
+        var receipt = await runtime.Bind(AutoUISelector.Window("fixture"))
+            .Click()
+            .Retry(0)
+            .ReceiptAsync();
+
+        Assert.IsFalse(receipt.Succeeded);
+        Assert.AreEqual(AutoUIDispatchState.NotDispatched, receipt.DispatchState);
+        Assert.AreEqual(FailureKind.Failed, receipt.FailureKind);
+    }
+    [TestMethod]
+    public async Task EveryTopLevelOperationReportsItsFinalExternalOutcome()
+    {
+        await using var runtime = new AutoUIRuntime(installProviders: false);
+        var provider = new FakeProvider { Exists = true };
+        runtime.Register(ProviderKind.Window, provider);
+        var completed = new List<AutoUIOperationDiagnostic>();
+        runtime.OperationCompleted += completed.Add;
+        var control = runtime.Bind(AutoUISelector.Window("fixture"), "fixture-window");
+
+        await control.Exist().Retry(0);
+        await control.Click().Retry(0);
+        provider.Exists = false;
+        await control.Click().Retry(0);
+
+        Assert.HasCount(3, completed);
+        Assert.IsTrue(completed[0].Succeeded);
+        Assert.IsFalse(completed[0].ActionDispatched);
+        Assert.IsTrue(completed[1].Succeeded);
+        Assert.IsTrue(completed[1].ActionDispatched);
+        Assert.IsFalse(completed[2].Succeeded);
+        Assert.IsFalse(completed[2].ActionDispatched);
+        Assert.AreEqual(FailureKind.Missing, completed[2].FailureKind);
+        Assert.AreSame(control, completed[2].Source);
+    }
+    [TestMethod]
+    public async Task DiagnosticSubscribersCannotChangeTheOperationResult()
+    {
+        await using var runtime = new AutoUIRuntime(installProviders: false);
+        runtime.Register(ProviderKind.Window, new FakeProvider());
+        AutoUIDiagnostic? observed = null;
+        runtime.Diagnostic += _ => throw new InvalidOperationException("subscriber failure");
+        runtime.Diagnostic += diagnostic => observed = diagnostic;
+
+        await runtime.Bind(AutoUISelector.Window("missing")).Click().Retry(0);
+
+        Assert.AreEqual(FailureKind.Missing, observed?.Kind);
+        Assert.AreEqual(1, runtime.FailureCount);
+    }
+    [TestMethod]
+    public async Task OperationCompletedSubscribersCannotChangeTheOperationResult()
+    {
+        await using var runtime = new AutoUIRuntime(installProviders: false);
+        runtime.Register(ProviderKind.Window, new FakeProvider { Exists = true });
+        AutoUIOperationDiagnostic? observed = null;
+        runtime.OperationCompleted += _ => throw new InvalidOperationException("subscriber failure");
+        runtime.OperationCompleted += diagnostic => observed = diagnostic;
+
+        await runtime.Bind(AutoUISelector.Window("fixture")).Click().Retry(0);
+
+        Assert.IsTrue(observed?.Succeeded);
+        Assert.AreEqual(AutoUIDispatchState.Dispatched, observed?.DispatchState);
+    }
     [TestMethod]
     public async Task StaticConvenienceCallsUseCurrentRuntimeAndNullableChecks()
     {
@@ -259,6 +329,8 @@ internal sealed class FakeProvider : IAutoUIProvider
         if (action == UiAction.Show) Shows++;
         else Actions++;
         if (FailAction) throw new AutoUIFailure(FailureKind.Failed, "Fixture failure.");
+        context.BeginActionDispatch();
+        context.MarkActionDispatched();
         return Task.CompletedTask;
     }
     public Task<object?> Read(AutoUINode node, UiProperty property, AutoUIOperationContext context) => Task.FromResult<object?>(false);
@@ -274,6 +346,10 @@ internal sealed class ManualClock : TimeProvider
     public override long TimestampFrequency => 1000;
     public override long GetTimestamp() => Interlocked.Read(ref _milliseconds);
     public override DateTimeOffset GetUtcNow() => DateTimeOffset.UnixEpoch.AddMilliseconds(GetTimestamp());
+    internal bool HasTimerAt(long milliseconds)
+    {
+        lock (_timers) return _timers.Any(timer => timer.Due == milliseconds);
+    }
     public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
     {
         var timer = new ManualTimer(this, callback, state);

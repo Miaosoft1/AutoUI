@@ -56,6 +56,8 @@ operation 首次 await/`AsTask()` 才执行，同一实例只执行一次。Retr
 
 `AutoUIRetryExecutor` 是 UI operation 与其他 transport 可复用的统一重试原语。它支持 None、Step、Flow，fixed/linear/exponential delay、deadline/cancellation 和显式 `Succeeded / Retryable / Failed / Unknown / Cancelled / NotDispatched`。`ActionDispatched=true` 的 Retryable 不再重试。
 
+`AutoUIRuntime.OperationCompleted` 在每个顶层 operation 结束时交付成功、失败类型、尝试次数、dispatch state 与耗时。provider 在交付外部动作前调用 `BeginActionDispatch()`，动作明确完成后调用 `MarkActionDispatched()`；在已开始但无法确认完成的失败中，状态是 `Unknown`。`Diagnostic` 与 `OperationCompleted` 的每个订阅器互相隔离，订阅器异常不会改变 operation 结果，也不会阻止其他订阅器执行。
+
 ## scoped retry / recovery
 
 `AutoUIScopedRetryExecutor` 是完整业务意图的独立执行层，不改变 `AutoUIOperation` 或 `AutoUIRetryExecutor` 的一次派发语义。
@@ -117,6 +119,7 @@ await obs.SetSceneItemEnabledAsync("Scene", items[0].SceneItemId, true, cancella
 - 一个 receive loop 关联 requestId，一个序列化 send path 避免并发帧交错；事件在独立 channel 泵中回调。
 - API 覆盖输入查询/创建/删除/设置、场景和场景项查询/增删、可见性/变换、媒体状态/播放/暂停/停止、音频监听/静音和虚拟摄像头。
 - `requestStatus.result=true` 是写请求成功证明；正常路径不追加 GET。`result=false` 是明确失败。发送后断线/超时抛出 `ObsOperationUnknownException`，调用方只允许只读 reconcile，不得自动重发。
+- `OperationCompleted` 提供 requestId、requestType、脱敏 request/response JSON、dispatch state、RPC status/comment、异常类型/消息与耗时；request/response 字段中的 password/token/cookie/authorization/credential 等值会被替换为 `[REDACTED]`。订阅器异常不会影响请求结果。
 - 密码、salt、challenge、auth 不进入连接/错误的 `ToString()`。
 - `ObsAudioMonitorType.MonitorOnly` 只能反映查询结果，不可写入。
 
@@ -141,6 +144,8 @@ await obs.SetSceneItemEnabledAsync("Scene", items[0].SceneItemId, true, cancella
 - `EvaluateAsync<T>` 在指定页面上下文执行调用方提供的脚本，并传播取消。
 - `SubscribeNetwork` 按指定页面监听请求、响应和 WebSocket 帧；订阅可释放且不暴露业务 URL。回调运行在独立的长生命周期泵上，不继承订阅操作的超时预算；从回调发起的浏览器操作使用自己的完整超时。
 - `SendRequest` 使用浏览器关联的 API request context 发送受控 HTTP(S) 请求，只接受明确方法和 JSON/form 输入。
+
+浏览器 DOM action 与 `SendRequest` 只在 actionability/resolve 成功后进入 dispatch。请求已经交付但返回状态无法确认时报告 `Unknown`；尚未交付的 actionability、selector 或取消失败保持 `NotDispatched`。成功响应确认 `Dispatched`。
 
 公共 API 不包含平台拉黑规则、Cookie 自动读取、请求头持久化或账号字段。监听和请求方必须限制 URL、目标用户和作用域，且不得重试已发送但未确认的写入请求。
 
@@ -184,6 +189,7 @@ await using var subscription = await page.SubscribeNetwork(
 - `ResetActivity` 和 `RunOperationAsync` 重置下一次刷新计时。
 - 业务操作与刷新互斥，避免刷新和点击、输入或导航并发。
 - 状态检查返回 `false` 或无法判定时，保活进入结构化异常状态。
+- 可选的 `FixedHeartbeat` 使用无抖动的固定节拍，活动不推迟下一拍；业务占用同一个操作门时跳过该拍，不产生失败结果。它使用调用方提供的可取消 `Probe` 替代默认刷新检查。超时会请求取消并等待检查退出，不启动并行补拍。`ShouldContinue` 在操作门内收到实际检查结果，可决定是否停止，不得在回调内重新进入同一个操作门。
 - 可选的 `OnStopped` 在保活因失败停止时收到最终的 `AutoUIFailure`；观察者异常不会替换或清除原来的失败状态。
 
 ## 一次性调度
@@ -209,7 +215,7 @@ await window.RunWhileAsync(
 
 - `--at <ISO8601-with-offset>`：等待绝对时间。
 - `--delay <positive TimeSpan>`：等待相对时间。
-- `ParseWindow` 支持互斥的一次性 `--ending <ISO8601-with-offset>` 或 `--duration <positive-seconds>`；可提供 `start` 作为相对时长锚点，或提供 `defaultDuration` 用于无参数默认窗口。
+- `ParseWindow` 支持互斥的一次性 `--ending <ISO8601-with-offset>` 或 `--duration <positive-seconds>`；可提供 `start` 作为相对时长锚点，或提供 `defaultDuration` 用于无参数默认窗口。默认拒绝已过期的显式结束时间；重放固定窗口并由调用方判定过期时，可使用 `requireFutureEnding: false` 的重载。结束仍须晚于传入的 `start`。
 - `ParseStart` 接受带日期的绝对时间，或只有本地时刻的 `HH:mm` / `HH:mm:ss`；只有时刻时取该时刻的下一次出现（今日尚未到用今日，否则用明日），按本地时区和该日期自身的 offset 计算。带日期的值原样返回，已过去的时间由调用方拒绝。
 - `RunWhileAsync` 持续执行回调到窗口结束或回调返回 `false`；每次等待使用 `TimeProvider` 和 CancellationToken。
 - 两项互斥；未知、重复/多余、无效、无 offset 或已过去的时间明确失败。

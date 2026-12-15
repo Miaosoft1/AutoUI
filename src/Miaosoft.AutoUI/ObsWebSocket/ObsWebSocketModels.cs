@@ -144,11 +144,16 @@ public sealed class ObsRequestException(
     string requestType,
     int statusCode,
     string? comment = null,
-    bool actionDispatched = true) : Exception(
+    bool actionDispatched = true,
+    string? requestId = null,
+    JsonElement? responseData = null) : Exception(
         BuildMessage(requestType, statusCode, comment))
 {
+    public string? RequestId { get; } = requestId;
     public string RequestType { get; } = requestType;
     public int StatusCode { get; } = statusCode;
+    public string? Comment { get; } = comment;
+    public JsonElement? ResponseData { get; } = responseData?.Clone();
     public bool ActionDispatched { get; } = actionDispatched;
 
     private static string BuildMessage(string requestType, int code, string? comment) =>
@@ -159,8 +164,10 @@ public sealed class ObsRequestException(
 public sealed class ObsOperationUnknownException(
     string requestType,
     string message,
-    Exception? inner = null) : Exception(message, inner)
+    Exception? inner = null,
+    string? requestId = null) : Exception(message, inner)
 {
+    public string? RequestId { get; } = requestId;
     public string RequestType { get; } = requestType;
     public bool ActionDispatched { get; } = true;
 }

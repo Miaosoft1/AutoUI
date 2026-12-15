@@ -53,6 +53,12 @@ public sealed record AutoUIBrowserFetchResult(
     bool Ok,
     string Text);
 
+public sealed record AutoUIBrowserFetchReceipt(
+    AutoUIDispatchState DispatchState,
+    AutoUIBrowserFetchResult? Response,
+    FailureKind? FailureKind = null,
+    string? Diagnostic = null);
+
 public sealed class AutoUIBrowserNetworkSubscription : IAsyncDisposable
 {
     private readonly Func<Task> _unsubscribe;

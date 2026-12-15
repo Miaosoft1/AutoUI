@@ -2,11 +2,28 @@ using System.Threading.Channels;
 
 namespace Miaosoft.AutoUI;
 
+public enum AutoUIKeepAliveStatus
+{
+    Healthy,
+    Unhealthy,
+    Unavailable,
+    TimedOut
+}
+
+public sealed record AutoUIKeepAliveResult(AutoUIKeepAliveStatus Status, AutoUIFailure? Failure = null);
+
+public sealed record AutoUIFixedHeartbeat(
+    TimeSpan Timeout,
+    Func<AutoUIBrowserControl, CancellationToken, Task<bool?>> Probe,
+    Func<AutoUIKeepAliveResult, bool> ShouldContinue);
+
 public sealed record AutoUIKeepAliveOptions(
     TimeSpan Interval,
     double JitterFraction,
     Func<AutoUIControl, Task<bool?>> StatusCheck)
 {
+    public AutoUIFixedHeartbeat? FixedHeartbeat { get; init; }
+
     // An optional observer for the structured stop reason. It runs after the loop has recorded the
     // failure and must not replace it when it throws.
     public Action<AutoUIFailure>? OnStopped { get; init; }
@@ -18,6 +35,14 @@ public sealed record AutoUIKeepAliveOptions(
         if (JitterFraction is < 0 or > 0.5)
             throw new ArgumentException("Keep-alive jitter must be between 0 and 0.5.", nameof(JitterFraction));
         ArgumentNullException.ThrowIfNull(StatusCheck);
+        if (FixedHeartbeat is { } heartbeat)
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(heartbeat.Timeout, TimeSpan.Zero);
+            ArgumentNullException.ThrowIfNull(heartbeat.Probe);
+            ArgumentNullException.ThrowIfNull(heartbeat.ShouldContinue);
+            if (JitterFraction != 0)
+                throw new ArgumentException("Fixed heartbeats cannot use jitter.", nameof(JitterFraction));
+        }
         return this;
     }
 }
@@ -63,6 +88,7 @@ public sealed class AutoUIKeepAlive : IAsyncDisposable
 
     public void ResetActivity()
     {
+        if (_options.FixedHeartbeat is not null) return;
         lock (_gate)
         {
             _nextRefresh = _clock.GetUtcNow().Add(CreateJitteredInterval());
@@ -136,6 +162,11 @@ public sealed class AutoUIKeepAlive : IAsyncDisposable
     {
         try
         {
+            if (_options.FixedHeartbeat is { } heartbeat)
+            {
+                await RunFixedAsync(heartbeat, _shutdown.Token).ConfigureAwait(false);
+                return;
+            }
             while (true)
             {
                 _shutdown.Token.ThrowIfCancellationRequested();
@@ -170,6 +201,46 @@ public sealed class AutoUIKeepAlive : IAsyncDisposable
         }
     }
 
+    private async Task RunFixedAsync(AutoUIFixedHeartbeat heartbeat, CancellationToken cancellation)
+    {
+        var anchor = _clock.GetTimestamp();
+        while (true)
+        {
+            var elapsed = _clock.GetElapsedTime(anchor);
+            var delay = TimeSpan.FromTicks(_options.Interval.Ticks - elapsed.Ticks % _options.Interval.Ticks);
+            await Task.Delay(delay, _clock, cancellation).ConfigureAwait(false);
+            if (!await _operationGate.WaitAsync(0, cancellation).ConfigureAwait(false))
+                continue;
+            AutoUIFailure? stopped = null;
+            try
+            {
+                AutoUIBrowserControl page;
+                lock (_gate) page = _page;
+                var result = await ProbeAsync(page, heartbeat, cancellation).ConfigureAwait(false);
+                cancellation.ThrowIfCancellationRequested();
+                if (!heartbeat.ShouldContinue(result))
+                {
+                    stopped = result.Failure ?? new AutoUIFailure(FailureKind.Unavailable,
+                        $"Browser heartbeat stopped: {result.Status}.");
+                    lock (_gate)
+                    {
+                        _failure = stopped;
+                        _stopped = true;
+                    }
+                }
+            }
+            finally
+            {
+                _operationGate.Release();
+            }
+            if (stopped is not null)
+            {
+                NotifyStopped(stopped);
+                return;
+            }
+        }
+    }
+
     private void NotifyStopped(AutoUIFailure failure)
     {
         if (_options.OnStopped is not { } stopped) return;
@@ -180,6 +251,33 @@ public sealed class AutoUIKeepAlive : IAsyncDisposable
         catch (Exception error) when (error is not OutOfMemoryException)
         {
             // An observer must not replace the keep-alive failure.
+        }
+    }
+
+    private async Task<AutoUIKeepAliveResult> ProbeAsync(
+        AutoUIBrowserControl page, AutoUIFixedHeartbeat heartbeat, CancellationToken cancellation)
+    {
+        using var timeout = new CancellationTokenSource(heartbeat.Timeout, _clock);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token, cancellation);
+        try
+        {
+            var healthy = await heartbeat.Probe(page, linked.Token).ConfigureAwait(false);
+            linked.Token.ThrowIfCancellationRequested();
+            return new(healthy switch
+            {
+                true => AutoUIKeepAliveStatus.Healthy,
+                false => AutoUIKeepAliveStatus.Unhealthy,
+                null => AutoUIKeepAliveStatus.Unavailable
+            });
+        }
+        catch (OperationCanceledException) when (timeout.IsCancellationRequested && !cancellation.IsCancellationRequested)
+        {
+            return new(AutoUIKeepAliveStatus.TimedOut);
+        }
+        catch (AutoUIFailure error)
+        {
+            return new(timeout.IsCancellationRequested ? AutoUIKeepAliveStatus.TimedOut : AutoUIKeepAliveStatus.Unavailable,
+                error);
         }
     }
 

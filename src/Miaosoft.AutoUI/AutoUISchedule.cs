@@ -77,7 +77,15 @@ public sealed class AutoUISchedule
         IReadOnlyList<string> args,
         DateTimeOffset? start = null,
         TimeSpan? defaultDuration = null,
-        TimeProvider? clock = null)
+        TimeProvider? clock = null) =>
+        ParseWindow(args, start, defaultDuration, clock, requireFutureEnding: true);
+
+    public static AutoUISchedule ParseWindow(
+        IReadOnlyList<string> args,
+        DateTimeOffset? start,
+        TimeSpan? defaultDuration,
+        TimeProvider? clock,
+        bool requireFutureEnding)
     {
         ArgumentNullException.ThrowIfNull(args);
         clock ??= TimeProvider.System;
@@ -128,7 +136,7 @@ public sealed class AutoUISchedule
                     DateTimeStyles.RoundtripKind,
                     out var ending))
                 throw new ArgumentException("Invalid --ending value.");
-            if (ending <= clock.GetUtcNow())
+            if (requireFutureEnding && ending <= clock.GetUtcNow())
                 throw new ArgumentException("--ending must be in the future.");
             if (start is not null && ending <= start)
                 throw new ArgumentException("--ending must be later than --start.");

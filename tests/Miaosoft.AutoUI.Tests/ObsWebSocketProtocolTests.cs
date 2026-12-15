@@ -17,6 +17,8 @@ public sealed class ObsWebSocketProtocolTests
         await using var server = await ManualObsServer.StartAsync();
         await using var client = new ObsWebSocketClient(
             new ObsWebSocketConnectionOptions(server.Endpoint));
+        var diagnostics = new List<ObsWebSocketDiagnostic>();
+        client.OperationCompleted += diagnostics.Add;
 
         await client.ConnectAsync();
         await client.GetVersionAsync();
@@ -70,6 +72,17 @@ public sealed class ObsWebSocketProtocolTests
             server.Requests
                 .Select(request => request.GetProperty("d").GetProperty("requestType").GetString())
                 .ToArray());
+        Assert.HasCount(11, diagnostics);
+        Assert.IsTrue(diagnostics.All(item => item.Succeeded && item.ActionDispatched));
+        Assert.IsTrue(diagnostics.All(item => item.DispatchState ==
+            AutoUIDispatchState.Dispatched));
+        Assert.IsTrue(diagnostics.All(item => item.StatusCode == 100));
+        Assert.IsTrue(diagnostics.All(item =>
+            Guid.TryParseExact(item.RequestId, "N", out _)));
+        CollectionAssert.AreEqual(
+            server.Requests.Select(request =>
+                request.GetProperty("d").GetProperty("requestId").GetString()).ToArray(),
+            diagnostics.Select(item => item.RequestId).ToArray());
 
         var create = RequestData(server.Requests[1]);
         Assert.AreEqual("ffmpeg_source", create.GetProperty("inputKind").GetString());
@@ -96,6 +109,8 @@ public sealed class ObsWebSocketProtocolTests
             failRequestType: "SetInputMute");
         await using var client = new ObsWebSocketClient(
             new ObsWebSocketConnectionOptions(server.Endpoint));
+        ObsWebSocketDiagnostic? diagnostic = null;
+        client.OperationCompleted += item => diagnostic = item;
         await client.ConnectAsync();
 
         var error = await Assert.ThrowsExactlyAsync<ObsRequestException>(
@@ -104,6 +119,57 @@ public sealed class ObsWebSocketProtocolTests
         Assert.AreEqual(500, error.StatusCode);
         Assert.IsTrue(error.ActionDispatched);
         Assert.AreEqual("SetInputMute", error.RequestType);
+        Assert.IsFalse(diagnostic?.Succeeded);
+        Assert.AreEqual(AutoUIDispatchState.Dispatched, diagnostic?.DispatchState);
+        Assert.AreEqual(500, diagnostic?.StatusCode);
+        Assert.AreEqual("test failure", diagnostic?.StatusComment);
+        Assert.AreEqual(nameof(ObsRequestException), diagnostic?.ExceptionType);
+        Assert.IsFalse(string.IsNullOrWhiteSpace(diagnostic?.ExceptionMessage));
+        Assert.AreEqual(server.Requests.Single().GetProperty("d")
+            .GetProperty("requestId").GetString(), diagnostic?.RequestId);
+    }
+
+    [TestMethod]
+    public async Task OperationCompletedContainsReplayDataWithoutSecretsAndIsolatesSubscribers()
+    {
+        await using var server = await ManualObsServer.StartAsync();
+        await using var client = new ObsWebSocketClient(
+            new ObsWebSocketConnectionOptions(server.Endpoint));
+        ObsWebSocketDiagnostic? diagnostic = null;
+        client.OperationCompleted += _ => throw new InvalidOperationException(
+            "subscriber failure");
+        client.OperationCompleted += item => diagnostic = item;
+        await client.ConnectAsync();
+
+        var response = await client.RequestAsync(
+            "DiagnosticReplay",
+            new
+            {
+                source = "fixture",
+                password = "request-secret",
+                nested = new { access_token = "nested-secret" }
+            });
+
+        Assert.AreEqual("fixture", response.GetProperty("echo").GetString());
+        Assert.IsNotNull(diagnostic);
+        Assert.IsTrue(diagnostic.Succeeded);
+        Assert.AreEqual(AutoUIDispatchState.Dispatched, diagnostic.DispatchState);
+        Assert.AreEqual(100, diagnostic.StatusCode);
+        Assert.AreEqual("DiagnosticReplay", diagnostic.RequestType);
+        Assert.AreEqual("fixture", diagnostic.RequestData?.GetProperty("source").GetString());
+        Assert.AreEqual("[REDACTED]",
+            diagnostic.RequestData?.GetProperty("password").GetString());
+        Assert.AreEqual("[REDACTED]",
+            diagnostic.RequestData?.GetProperty("nested")
+                .GetProperty("access_token").GetString());
+        Assert.AreEqual("[REDACTED]",
+            diagnostic.ResponseData?.GetProperty("accessToken").GetString());
+        Assert.IsFalse(diagnostic.RequestData?.GetRawText()
+            .Contains("request-secret", StringComparison.Ordinal));
+        Assert.IsFalse(diagnostic.ResponseData?.GetRawText()
+            .Contains("response-secret", StringComparison.Ordinal));
+        Assert.AreEqual(server.Requests.Single().GetProperty("d")
+            .GetProperty("requestId").GetString(), diagnostic.RequestId);
     }
 
     [TestMethod]
@@ -438,6 +504,11 @@ internal sealed class ManualObsServer : IAsyncDisposable
                 "GetVirtualCamStatus" => new
                 {
                     outputActive = true
+                },
+                "DiagnosticReplay" => new
+                {
+                    echo = "fixture",
+                    accessToken = "response-secret"
                 },
                 "GetSceneItemEnabled" => new
                 {

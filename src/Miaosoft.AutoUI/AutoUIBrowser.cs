@@ -46,12 +46,11 @@ public sealed class AutoUIBrowser : AutoUIControl, IAsyncDisposable
         return new(New<bool>("GrantPermissions", async context =>
         {
             var connection = AutoUIBrowserProvider.Connection(Runtime, ConnectionId);
-            context.MarkActionDispatched();
-            await AutoUIBrowserProvider.Guard(async () =>
+            await context.DispatchAsync(async () => await AutoUIBrowserProvider.Guard(async () =>
             {
                 await connection.Context.GrantPermissionsAsync([.. permissions]);
                 return true;
-            });
+            }));
             context.ThrowIfCancellationRequested();
             return true;
         }, false));
@@ -67,13 +66,16 @@ public sealed class AutoUIBrowser : AutoUIControl, IAsyncDisposable
     {
         AutoUIBrowserProvider.ValidateUrl(url);
         var connection = AutoUIBrowserProvider.Connection(Runtime, ConnectionId);
-        context.MarkActionDispatched();
         return await AutoUIBrowserProvider.Guard(async () =>
         {
-            var page = await connection.Context.NewPageAsync();
+            var page = await context.DispatchAsync(() => connection.Context.NewPageAsync());
             var control = connection.Register(Runtime, page);
             // Register ownership before navigating; a navigation failure must never create a second tab.
-            await page.GotoAsync(url, new() { Timeout = (float)context.RemainingMs, WaitUntil = WaitUntilState.DOMContentLoaded });
+            await context.DispatchAsync(() => page.GotoAsync(url, new()
+            {
+                Timeout = (float)context.RemainingMs,
+                WaitUntil = WaitUntilState.DOMContentLoaded
+            }));
             context.ThrowIfCancellationRequested();
             return control;
         });
@@ -104,7 +106,6 @@ public sealed class AutoUIBrowserControl : AutoUIControl
     public AutoUIOperation<bool> ShowTab() => New("ShowTab", async context =>
     {
         var node = await Runtime.Resolve(this, context);
-        context.MarkActionDispatched();
         await Runtime.Provider(node.Provider).Act(node, UiAction.ShowTab, null, context);
         return true;
     }, false);
@@ -151,6 +152,42 @@ public sealed class AutoUIBrowserControl : AutoUIControl
             return await AutoUIBrowserProvider.SendRequestAsync(node, request, context);
         }, null);
     }
+    public AutoUIOperation<AutoUIBrowserFetchReceipt> SendRequestWithReceipt(
+        AutoUIBrowserFetchRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        request.Validate();
+        return New<AutoUIBrowserFetchReceipt>("SendRequestReceipt", async context =>
+        {
+            try
+            {
+                var node = await Runtime.Resolve(this, context);
+                var response = await AutoUIBrowserProvider.SendRequestAsync(node, request, context);
+                return new AutoUIBrowserFetchReceipt(context.DispatchState, response);
+            }
+            catch (AutoUIFailure error)
+            {
+                return new AutoUIBrowserFetchReceipt(
+                    context.DispatchState,
+                    null,
+                    error.Kind,
+                    error.Message);
+            }
+            catch (OperationCanceledException error) when (
+                context.DispatchState != AutoUIDispatchState.NotDispatched)
+            {
+                return new AutoUIBrowserFetchReceipt(
+                    context.DispatchState,
+                    null,
+                    FailureKind.Timeout,
+                    error.Message);
+            }
+        }, new AutoUIBrowserFetchReceipt(
+            AutoUIDispatchState.NotDispatched,
+            null,
+            FailureKind.Unavailable,
+            "The browser request did not complete."));
+    }
     public AutoUIOperation NavigateTo(string url)
     {
         AutoUIBrowserProvider.ValidateUrl(url);
@@ -158,10 +195,13 @@ public sealed class AutoUIBrowserControl : AutoUIControl
         {
             var node = await Runtime.Resolve(this, context);
             var target = (AutoUIBrowserTarget)node.Handle;
-            context.MarkActionDispatched();
             await AutoUIBrowserProvider.Guard(async () =>
             {
-                await target.Page!.GotoAsync(url, new() { Timeout = (float)context.RemainingMs, WaitUntil = WaitUntilState.DOMContentLoaded });
+                await context.DispatchAsync(() => target.Page!.GotoAsync(url, new()
+                {
+                    Timeout = (float)context.RemainingMs,
+                    WaitUntil = WaitUntilState.DOMContentLoaded
+                }));
                 return true;
             });
             return true;
@@ -173,14 +213,13 @@ public sealed class AutoUIBrowserControl : AutoUIControl
         var target = (AutoUIBrowserTarget)node.Handle;
         if (target.Page is null)
             throw new AutoUIFailure(FailureKind.Unsupported, "Reload requires a browser tab.");
-        context.MarkActionDispatched();
         await AutoUIBrowserProvider.Guard(async () =>
         {
-            await target.Page.ReloadAsync(new()
+            await context.DispatchAsync(() => target.Page.ReloadAsync(new()
             {
                 Timeout = (float)context.RemainingMs,
                 WaitUntil = WaitUntilState.DOMContentLoaded
-            });
+            }));
             return true;
         });
         return true;
@@ -191,10 +230,9 @@ public sealed class AutoUIBrowserControl : AutoUIControl
         var target = (AutoUIBrowserTarget)node.Handle;
         if (target.Page is null)
             throw new AutoUIFailure(FailureKind.Unsupported, "Close requires a browser tab.");
-        context.MarkActionDispatched();
         await AutoUIBrowserProvider.Guard(async () =>
         {
-            await target.Page.CloseAsync();
+            await context.DispatchAsync(() => target.Page.CloseAsync());
             return true;
         });
         return true;
@@ -212,10 +250,9 @@ public sealed class AutoUIBrowserControl : AutoUIControl
             var target = (AutoUIBrowserTarget)node.Handle;
             if (target.Page is null)
                 throw new AutoUIFailure(FailureKind.Unsupported, "SetViewport requires a browser tab.");
-            context.MarkActionDispatched();
             await AutoUIBrowserProvider.Guard(async () =>
             {
-                await target.Page.SetViewportSizeAsync(width, height);
+                await context.DispatchAsync(() => target.Page.SetViewportSizeAsync(width, height));
                 return true;
             });
             return true;

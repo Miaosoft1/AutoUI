@@ -125,16 +125,35 @@ internal sealed class AutoUIVisualProvider : IAutoUIProvider
         try
         {
             context.ThrowIfCancellationRequested();
-            if (action == UiAction.Show) { AutoUINativeWindow.Show(target.Window); return; }
+            if (action == UiAction.Show)
+            {
+                context.BeginActionDispatch();
+                AutoUINativeWindow.Show(target.Window);
+                context.MarkActionDispatched();
+                return;
+            }
             var point = new Point(target.Bounds.X + target.Bounds.Width / 2, target.Bounds.Y + target.Bounds.Height / 2);
             if (action is UiAction.Click or UiAction.Hover)
+            {
+                context.BeginActionDispatch();
                 AutoUINativeWindow.Move(target.Window, target.WindowBounds, point, action == UiAction.Click, context);
+                context.MarkActionDispatched();
+            }
             else if (action is UiAction.Input or UiAction.TypeText)
             {
+                context.BeginActionDispatch();
                 AutoUINativeWindow.Move(target.Window, target.WindowBounds, point, true, context);
+                context.MarkActionDispatched();
+                context.BeginActionDispatch();
                 AutoUINativeWindow.Type(target.Window, value!, action == UiAction.Input, context);
+                context.MarkActionDispatched();
             }
-            else if (action == UiAction.PressKey) AutoUINativeWindow.Key(target.Window, value!, context);
+            else if (action == UiAction.PressKey)
+            {
+                context.BeginActionDispatch();
+                AutoUINativeWindow.Key(target.Window, value!, context);
+                context.MarkActionDispatched();
+            }
             else throw new AutoUIFailure(FailureKind.Unsupported, "OCR cannot prove checked/selected state. Configure a status delegate.");
         }
         finally { context.Runtime.InputGate.Release(); }

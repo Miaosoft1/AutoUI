@@ -106,16 +106,15 @@ internal sealed class AutoUIBrowserProvider(AutoUIRuntime runtime) : IAutoUIProv
         IReadOnlyList<string>? permissions = null)
     {
         var channel = Detect(kind);
-        context.MarkActionDispatched();
         var playwright = await Microsoft.Playwright.Playwright.CreateAsync();
         IBrowser? browser = null;
         try
         {
-            browser = await Guard(() => playwright.Chromium.LaunchAsync(new()
+            browser = await context.DispatchAsync(() => Guard(() => playwright.Chromium.LaunchAsync(new()
             {
                 Channel = channel, Headless = headless, Timeout = (float)context.RemainingMs,
                 Args = ["--no-first-run", "--no-default-browser-check"]
-            }));
+            })));
             var browserContext = await NewContextAsync(browser, permissions);
             context.ThrowIfCancellationRequested();
             var id = Guid.NewGuid().ToString("N");
@@ -137,8 +136,8 @@ internal sealed class AutoUIBrowserProvider(AutoUIRuntime runtime) : IAutoUIProv
         var host = Connection(operation.Runtime, connectionId);
         if (!host.OwnsBrowser)
             throw new ArgumentException("CreateContext requires the original launched browser.");
-        operation.MarkActionDispatched();
-        var context = await NewContextAsync(host.Browser, permissions);
+        var context = await operation.DispatchAsync(
+            () => NewContextAsync(host.Browser, permissions));
         try
         {
             operation.ThrowIfCancellationRequested();
@@ -287,9 +286,14 @@ internal sealed class AutoUIBrowserProvider(AutoUIRuntime runtime) : IAutoUIProv
             await context.Runtime.InputGate.WaitAsync(context.Cancellation);
             try
             {
-                if (target.Page is not null) await target.Page.BringToFrontAsync();
+                if (target.Page is not null)
+                    await context.DispatchAsync(() => target.Page.BringToFrontAsync());
                 var window = await NativeIdentity(target.Connection, context);
-                AutoUINativeWindow.Show(window);
+                await context.DispatchAsync(() =>
+                {
+                    AutoUINativeWindow.Show(window);
+                    return Task.CompletedTask;
+                });
             }
             finally { context.Runtime.InputGate.Release(); }
             return true;
@@ -301,7 +305,8 @@ internal sealed class AutoUIBrowserProvider(AutoUIRuntime runtime) : IAutoUIProv
             await context.Runtime.InputGate.WaitAsync(context.Cancellation);
             try
             {
-                if (target.Page is not null) await target.Page.BringToFrontAsync();
+                if (target.Page is not null)
+                    await context.DispatchAsync(() => target.Page.BringToFrontAsync());
             }
             finally { context.Runtime.InputGate.Release(); }
             return true;
@@ -323,18 +328,22 @@ internal sealed class AutoUIBrowserProvider(AutoUIRuntime runtime) : IAutoUIProv
         context.ThrowIfCancellationRequested();
         // Do not re-enter a long actionability wait after the non-committing phase.
         timeout = (float)Math.Min(250, context.RemainingMs);
-        switch (action)
+        await context.DispatchAsync(async () =>
         {
-            case UiAction.Click: await locator.ClickAsync(new() { Timeout = timeout }); break;
-            case UiAction.Input: await locator.FillAsync(value!, new() { Timeout = timeout }); break;
-            case UiAction.TypeText: await locator.PressSequentiallyAsync(value!, new() { Timeout = timeout }); break;
-            case UiAction.Check: await locator.SetCheckedAsync(true, new() { Timeout = timeout }); break;
-            case UiAction.Uncheck: await locator.SetCheckedAsync(false, new() { Timeout = timeout }); break;
-            case UiAction.Select: await locator.SelectOptionAsync(value ?? "", new() { Timeout = timeout }); break;
-            case UiAction.Hover: await locator.HoverAsync(new() { Timeout = timeout }); break;
-            case UiAction.PressKey: await locator.PressAsync(value!, new() { Timeout = timeout }); break;
-            default: throw new AutoUIFailure(FailureKind.Unsupported, $"Unsupported browser action {action}.");
-        }
+            switch (action)
+            {
+                case UiAction.Click: await locator.ClickAsync(new() { Timeout = timeout }); break;
+                case UiAction.Input: await locator.FillAsync(value!, new() { Timeout = timeout }); break;
+                case UiAction.TypeText: await locator.PressSequentiallyAsync(value!, new() { Timeout = timeout }); break;
+                case UiAction.Check: await locator.SetCheckedAsync(true, new() { Timeout = timeout }); break;
+                case UiAction.Uncheck: await locator.SetCheckedAsync(false, new() { Timeout = timeout }); break;
+                case UiAction.Select: await locator.SelectOptionAsync(value ?? "", new() { Timeout = timeout }); break;
+                case UiAction.Hover: await locator.HoverAsync(new() { Timeout = timeout }); break;
+                case UiAction.PressKey: await locator.PressAsync(value!, new() { Timeout = timeout }); break;
+                default: throw new AutoUIFailure(FailureKind.Unsupported, $"Unsupported browser action {action}.");
+            }
+            return true;
+        });
         return true;
     });
 
@@ -371,6 +380,41 @@ internal sealed class AutoUIBrowserProvider(AutoUIRuntime runtime) : IAutoUIProv
             : await target.Page.EvaluateAsync<T>(expression, arg);
         context.ThrowIfCancellationRequested();
         return result;
+    });
+    internal static Task<string?> Html(
+        AutoUINode node,
+        AutoUIOperationContext context) => Guard<string?>(async () =>
+    {
+        context.ThrowIfCancellationRequested();
+        var target = (AutoUIBrowserTarget)node.Handle;
+        if (target.Locator is not null)
+            return await target.Locator.EvaluateAsync<string>("element => element.outerHTML");
+        if (target.Page is null)
+            throw new AutoUIFailure(FailureKind.Unsupported, "HTML requires a browser tab.");
+        return await target.Page.EvaluateAsync<string>(
+            """
+            () => {
+              const parts = ['<!-- document:main -->',
+                document.documentElement ? document.documentElement.outerHTML : ''];
+              for (const frame of document.querySelectorAll('iframe')) {
+                try {
+                  const doc = frame.contentDocument;
+                  if (doc && doc.documentElement)
+                    parts.push('<!-- frame:' + (frame.src || 'about:blank') + ' -->',
+                      doc.documentElement.outerHTML);
+                } catch (ignored) {
+                  parts.push('<!-- frame inaccessible:' + (frame.src || '') + ' -->');
+                }
+              }
+              for (const host of document.querySelectorAll('*')) {
+                if (!host.shadowRoot) continue;
+                parts.push('<!-- shadow:' +
+                  (host.getAttribute('data-wujie-id') || host.tagName.toLowerCase()) + ' -->',
+                  host.shadowRoot.innerHTML);
+              }
+              return parts.join('\n');
+            }
+            """);
     });
     internal static Task<AutoUIBrowserNetworkSubscription?> SubscribeNetworkAsync(
         AutoUINode node,
@@ -494,7 +538,9 @@ internal sealed class AutoUIBrowserProvider(AutoUIRuntime runtime) : IAutoUIProv
             Timeout = timeout,
             FailOnStatusCode = false
         };
-        var response = await target.Page.APIRequest.FetchAsync(request.Url, options).WaitAsync(context.Cancellation);
+        var response = await context.DispatchAsync(() =>
+            target.Page.APIRequest.FetchAsync(request.Url, options)
+                .WaitAsync(context.Cancellation));
         context.ThrowIfCancellationRequested();
         return new(response.Status, response.Ok, await response.TextAsync());
     });

@@ -9,6 +9,7 @@ public class AutoUIControl
     public AutoUISelector Selector { get; }
     public string Id { get; }
     internal AutoUIControl? Parent { get; }
+    public AutoUIControl Surface => Parent is null ? this : Parent.Surface;
     internal AutoUIAttachmentCache? Attachment { get; set; }
     internal AutoUIControl(AutoUIRuntime runtime, AutoUISelector selector, AutoUIControl? parent, string id)
     {
@@ -51,7 +52,6 @@ public class AutoUIControl
     public AutoUIOperation<bool> ShowIfNotShowing() => New("ShowIfNotShowing", async context =>
     {
         var node = await Runtime.Resolve(this, context);
-        context.MarkActionDispatched();
         await Runtime.Provider(node.Provider).Act(node, UiAction.Show, null, context);
         return true;
     }, false);
@@ -62,6 +62,16 @@ public class AutoUIControl
     public AutoUIOperation<bool?> IsVisible() => Read<bool?>(UiProperty.Visible);
     public AutoUIOperation<string?> GetText() => Read<string?>(UiProperty.Text);
     public AutoUIOperation<string?> GetUrl() => Read<string?>(UiProperty.Url);
+    public AutoUIOperation<string?> GetHtml() => New<string?>(
+        "Html",
+        async context =>
+        {
+            var node = await Runtime.Resolve(this, context);
+            if (node.Provider != ProviderKind.Browser)
+                throw new AutoUIFailure(FailureKind.Unsupported, "HTML is available only for browser controls.");
+            return await AutoUIBrowserProvider.Html(node, context);
+        },
+        null);
     public AutoUIOperation<T?> Check<T>(Func<AutoUIControl, Task<T>> check) where T : struct =>
         New<T?>("CheckStatus", async _ => await check(this), null);
     public AutoUIOperation<bool?> Check(Func<AutoUIControl, Task<bool?>> check) => New("CheckStatus", _ => check(this), (bool?)null);
@@ -94,7 +104,7 @@ public class AutoUIControl
         New<IReadOnlyList<AutoUIOcrHit>?>("Recognize", async context => await AutoUIVisualProvider.Recognize(bitmap, context), null);
 
     protected internal AutoUIOperation<T> New<T>(string name, Func<AutoUIOperationContext, Task<T>> execute, T fallback) =>
-        new(Runtime, name, Id, execute, fallback);
+        new(Runtime, name, Id, execute, fallback, this);
     private AutoUIOperation<T?> Read<T>(UiProperty property) => New<T?>(property.ToString(), async context =>
     {
         var node = await Runtime.Resolve(this, context);
@@ -104,7 +114,6 @@ public class AutoUIControl
     private AutoUIOperation Act(UiAction action, string? value = null) => new(New(action.ToString(), async context =>
     {
         var node = await Runtime.Resolve(this, context);
-        context.MarkActionDispatched();
         await Runtime.Provider(node.Provider).Act(node, action, value, context);
         return true;
     }, false));

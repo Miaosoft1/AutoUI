@@ -18,6 +18,7 @@ public sealed class AutoUIRuntime : IAsyncDisposable
     public TimeProvider Clock { get; }
     public CancellationToken Cancellation => _shutdown.Token;
     public event Action<AutoUIDiagnostic>? Diagnostic;
+    public event Action<AutoUIOperationDiagnostic>? OperationCompleted;
     public long FailureCount => Interlocked.Read(ref _failureCount);
     private long _failureCount;
     internal SemaphoreSlim InputGate { get; } = new(1, 1);
@@ -63,8 +64,10 @@ public sealed class AutoUIRuntime : IAsyncDisposable
     internal void Report(AutoUIDiagnostic diagnostic)
     {
         Interlocked.Increment(ref _failureCount);
-        Diagnostic?.Invoke(diagnostic);
+        AutoUICallbacks.Invoke(Diagnostic, diagnostic);
     }
+    internal void ReportOperation(AutoUIOperationDiagnostic diagnostic) =>
+        AutoUICallbacks.Invoke(OperationCompleted, diagnostic);
     internal void ThrowIfDisposed() => ObjectDisposedException.ThrowIf(_disposed, this);
     public AutoUIControl Bind(AutoUISelector selector, string id = "") => new(this, selector, null, id);
     public AutoUIOperation<AutoUIProbeResult?> ProbeWindows() => new(this, "ProbeWindows", "desktop", context =>

@@ -162,6 +162,11 @@ public sealed class BrowserTests
     public async Task CancelingAnActionabilityWaitNeverClicksLater()
     {
         await using var runtime = new AutoUIRuntime { Options = new(0, 0, 5000) };
+        AutoUIOperationDiagnostic? completed = null;
+        runtime.OperationCompleted += diagnostic =>
+        {
+            if (diagnostic.Operation == "Click") completed = diagnostic;
+        };
         await using var browser = await AutoUIBrowser.Launch(runtime: runtime, headless: true);
         Assert.IsNotNull(browser);
         var page = await browser.Open("about:blank");
@@ -174,6 +179,8 @@ public sealed class BrowserTests
         await native.Locator("button").EvaluateAsync("b => b.style.display = 'block'");
         await Task.Delay(300);
         Assert.IsFalse(await native.EvaluateAsync<bool>("!!window.clicked"));
+        Assert.IsFalse(completed?.Succeeded);
+        Assert.AreEqual(AutoUIDispatchState.NotDispatched, completed?.DispatchState);
     }
     [TestMethod]
     public async Task DisposalOfCdpConnectionLeavesExternalBrowserUsable()
@@ -287,6 +294,11 @@ public sealed class BrowserTests
     public async Task BrowserFetchSendsGetAndReturnsStatusLocally()
     {
         await using var runtime = new AutoUIRuntime { Options = new(0, 1, 10000) };
+        AutoUIOperationDiagnostic? completed = null;
+        runtime.OperationCompleted += diagnostic =>
+        {
+            if (diagnostic.Operation == "SendRequest") completed = diagnostic;
+        };
         await using var browser = await AutoUIBrowser.Launch(runtime: runtime, headless: true);
         Assert.IsNotNull(browser);
         var page = await browser.Open("about:blank");
@@ -314,6 +326,37 @@ public sealed class BrowserTests
         Assert.AreEqual(200, result.Status);
         Assert.IsTrue(result.Ok);
         Assert.AreEqual("OK", result.Text);
+        Assert.IsTrue(completed?.Succeeded);
+        Assert.AreEqual(AutoUIDispatchState.Dispatched, completed?.DispatchState);
+        await server.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [TestMethod]
+    public async Task TimedOutBrowserFetchKeepsAnUnknownDispatchReceipt()
+    {
+        await using var runtime = new AutoUIRuntime { Options = new(0, 1, 10000) };
+        await using var browser = await AutoUIBrowser.Launch(runtime: runtime, headless: true);
+        Assert.IsNotNull(browser);
+        var page = await browser.Open("about:blank");
+        Assert.IsNotNull(page);
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        var server = Task.Run(async () =>
+        {
+            using var client = await listener.AcceptTcpClientAsync();
+            await using var stream = client.GetStream();
+            _ = await ReadRequestLineAsync(stream);
+            await Task.Delay(TimeSpan.FromSeconds(1));
+        });
+
+        var receipt = await page.SendRequestWithReceipt(
+                new($"http://127.0.0.1:{port}/slow", "GET", TimeoutMs: 100))
+            .Timeout(100);
+
+        Assert.IsNull(receipt.Response);
+        Assert.AreEqual(AutoUIDispatchState.Unknown, receipt.DispatchState);
+        Assert.AreEqual(FailureKind.Timeout, receipt.FailureKind);
         await server.WaitAsync(TimeSpan.FromSeconds(5));
     }
 
@@ -451,6 +494,93 @@ public sealed class BrowserTests
         clock.Advance(1);
         await SpinUntil(() => checks == 2);
     }
+    [TestMethod]
+    public async Task FixedHeartbeatSkipsABusyTickWithoutMovingTheNextTick()
+    {
+        var clock = new ManualClock();
+        await using var runtime = new AutoUIRuntime();
+        await using var browser = await AutoUIBrowser.Launch(runtime: runtime, headless: true);
+        Assert.IsNotNull(browser);
+        var page = await browser.Open("about:blank");
+        Assert.IsNotNull(page);
+        var observed = new TaskCompletionSource<DateTimeOffset>(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var keepAlive = AutoUIKeepAlive.Start(page, new(TimeSpan.FromSeconds(30), 0,
+            _ => throw new AssertFailedException("Fixed heartbeat must use the cancellable probe."))
+        {
+            FixedHeartbeat = new(TimeSpan.FromSeconds(15), (_, _) => Task.FromResult<bool?>(true),
+                result =>
+                {
+                    if (result.Status == AutoUIKeepAliveStatus.Healthy)
+                        observed.TrySetResult(clock.GetUtcNow());
+                    return true;
+                })
+        }, clock);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var busy = keepAlive.RunOperationAsync(async _ => { await release.Task; return true; });
+        try
+        {
+            clock.Advance(30000);
+            await SpinUntil(() => clock.HasTimerAt(60000));
+            Assert.IsFalse(observed.Task.IsCompleted);
+            clock.Advance(10000);
+        }
+        finally
+        {
+            release.TrySetResult();
+            await busy;
+        }
+        keepAlive.ResetActivity();
+        clock.Advance(20000);
+        Assert.AreEqual(DateTimeOffset.UnixEpoch.AddMinutes(1), await observed.Task.WaitAsync(TimeSpan.FromSeconds(3)));
+    }
+
+    [TestMethod]
+    public async Task FixedHeartbeatReportsTimeoutOnlyAfterTheProbeExits()
+    {
+        var clock = new ManualClock();
+        await using var runtime = new AutoUIRuntime();
+        await using var browser = await AutoUIBrowser.Launch(runtime: runtime, headless: true);
+        Assert.IsNotNull(browser);
+        var page = await browser.Open("about:blank");
+        Assert.IsNotNull(page);
+        var started = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var observed = new TaskCompletionSource<AutoUIKeepAliveResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var probes = 0;
+        await using var keepAlive = AutoUIKeepAlive.Start(page, new(TimeSpan.FromSeconds(30), 0,
+            _ => throw new AssertFailedException("Fixed heartbeat must use the cancellable probe."))
+        {
+            FixedHeartbeat = new(TimeSpan.FromSeconds(15), async (_, token) =>
+            {
+                Interlocked.Increment(ref probes);
+                started.TrySetResult(token);
+                await release.Task;
+                return true;
+            }, result => { observed.TrySetResult(result); return false; })
+        }, clock);
+
+        try
+        {
+            clock.Advance(30000);
+            var token = await started.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            clock.Advance(60000);
+            Assert.IsTrue(token.IsCancellationRequested);
+            Assert.IsFalse(observed.Task.IsCompleted);
+            Assert.AreEqual(1, Volatile.Read(ref probes));
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+        Assert.AreEqual(AutoUIKeepAliveStatus.TimedOut,
+            (await observed.Task.WaitAsync(TimeSpan.FromSeconds(3))).Status);
+        await SpinUntil(() =>
+        {
+            try { keepAlive.EnsureHealthy(); return false; }
+            catch (AutoUIFailure) { return true; }
+        });
+    }
+
     [TestMethod]
     public async Task KeepAliveDroppedLoginFailsLaterOperations()
     {
